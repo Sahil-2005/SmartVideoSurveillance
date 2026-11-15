@@ -143,12 +143,23 @@ def get_stats(request):
     if all_stats['cameras']:
         primary_cam = all_stats['cameras'][0]
 
+    threat_type = 'NONE'
+    if all_stats.get('total_fire_smoke', 0) > 0:
+        threat_type = 'FIRE'
+    elif all_stats['total_weapons'] > 0:
+        threat_type = 'WEAPON'
+    elif all_stats.get('total_loitering', 0) > 0:
+        threat_type = 'LOITERING'
+    elif all_stats['total_intruders'] > 0:
+        threat_type = 'INTRUSION'
+
     response_data = {
         'person_count': primary_cam['person_count'] if primary_cam else 0,
         'intruder_count': primary_cam['intruder_count'] if primary_cam else 0,
         'weapon_count': primary_cam['weapon_count'] if primary_cam else 0,
+        'loitering_count': primary_cam.get('loitering_count', 0) if primary_cam else 0,
         'alert_active': all_stats['alert_active'],
-        'threat_type': 'FIRE' if all_stats.get('total_fire_smoke', 0) > 0 else ('WEAPON' if all_stats['total_weapons'] > 0 else ('INTRUSION' if all_stats['total_intruders'] > 0 else 'NONE')),
+        'threat_type': threat_type,
         'status': all_stats['system_status'],
         'total_cameras': all_stats['total_cameras'],
         'online_cameras': all_stats['online_cameras'],
@@ -156,6 +167,7 @@ def get_stats(request):
         'total_intruders': all_stats['total_intruders'],
         'total_weapons': all_stats['total_weapons'],
         'total_fire_smoke': all_stats.get('total_fire_smoke', 0),
+        'total_loitering': all_stats.get('total_loitering', 0),
         'cameras': all_stats['cameras']
     }
     return JsonResponse(response_data)
@@ -173,7 +185,11 @@ def get_analytics(request):
     total_count = all_incidents.count()
     weapon_count = all_incidents.filter(threat_type__icontains='WEAPON').count()
     intrusion_count = all_incidents.filter(threat_type__icontains='INTRUSION').count()
-    other_count = max(0, total_count - weapon_count - intrusion_count)
+    fire_count = all_incidents.filter(threat_type__icontains='FIRE').count()
+    smoke_count = all_incidents.filter(threat_type__icontains='SMOKE').count()
+    loiter_count = all_incidents.filter(threat_type__icontains='LOITER').count()
+    hazard_count = fire_count + smoke_count
+    other_count = max(0, total_count - weapon_count - intrusion_count - hazard_count - loiter_count)
 
     daily_labels = []
     daily_values = []
@@ -201,9 +217,11 @@ def get_analytics(request):
         'total': total_count,
         'weapons': weapon_count,
         'intrusions': intrusion_count,
+        'hazards': hazard_count,
+        'loitering': loiter_count,
         'breakdown': {
-            'labels': ['Intrusions', 'Weapons', 'Other'],
-            'data': [intrusion_count, weapon_count, other_count]
+            'labels': ['Intrusions', 'Weapons', 'Hazards', 'Loitering', 'Other'],
+            'data': [intrusion_count, weapon_count, hazard_count, loiter_count, other_count]
         },
         'trend': {
             'labels': daily_labels,
@@ -243,9 +261,11 @@ def camera_list(request):
             'intruder_count': s.get('intruder_count', 0),
             'weapon_count': s.get('weapon_count', 0),
             'fire_smoke_count': s.get('fire_smoke_count', 0),
+            'loitering_count': s.get('loitering_count', 0),
             'person_detection': c.person_detection,
             'weapon_detection': c.weapon_detection,
             'fire_smoke_detection': c.fire_smoke_detection,
+            'loitering_detection': c.loitering_detection,
             'zone_mode': c.zone_mode,
             'zone_config': c.zone_config,
             'last_seen': s.get('last_seen', None)
@@ -272,6 +292,7 @@ def camera_add(request):
         p_detect = request.POST.get('person_detection', 'true').lower() in ('true', '1', 'on')
         w_detect = request.POST.get('weapon_detection', 'true').lower() in ('true', '1', 'on')
         fs_detect = request.POST.get('fire_smoke_detection', 'true').lower() in ('true', '1', 'on')
+        l_detect = request.POST.get('loitering_detection', 'true').lower() in ('true', '1', 'on')
 
         cam = Camera.objects.create(
             name=name,
@@ -283,7 +304,8 @@ def camera_add(request):
             zone_config={'x1': 320, 'y1': 0, 'x2': 640, 'y2': 480},
             person_detection=p_detect,
             weapon_detection=w_detect,
-            fire_smoke_detection=fs_detect
+            fire_smoke_detection=fs_detect,
+            loitering_detection=l_detect
         )
 
         mgr = _get_manager()
@@ -325,6 +347,8 @@ def camera_edit(request, camera_id):
             cam.weapon_detection = request.POST.get('weapon_detection').lower() in ('true', '1', 'on')
         if 'fire_smoke_detection' in request.POST:
             cam.fire_smoke_detection = request.POST.get('fire_smoke_detection').lower() in ('true', '1', 'on')
+        if 'loitering_detection' in request.POST:
+            cam.loitering_detection = request.POST.get('loitering_detection').lower() in ('true', '1', 'on')
 
         cam.save()
 
@@ -337,7 +361,8 @@ def camera_edit(request, camera_id):
                 location=cam.location,
                 person_detection=cam.person_detection,
                 weapon_detection=cam.weapon_detection,
-                fire_smoke_detection=cam.fire_smoke_detection
+                fire_smoke_detection=cam.fire_smoke_detection,
+                loitering_detection=cam.loitering_detection
             )
         elif cam.is_active:
             mgr.start_camera(cam)
@@ -536,7 +561,8 @@ def upload_source(request):
                 'zone_config': {'x1': 320, 'y1': 0, 'x2': 640, 'y2': 480},
                 'person_detection': True,
                 'weapon_detection': True,
-                'fire_smoke_detection': True
+                'fire_smoke_detection': True,
+                'loitering_detection': True
             }
         )
         if not created:
@@ -546,6 +572,7 @@ def upload_source(request):
             cam.person_detection = True
             cam.weapon_detection = True
             cam.fire_smoke_detection = True
+            cam.loitering_detection = True
             cam.save()
 
         mgr = _get_manager()

@@ -24,15 +24,29 @@ Engineered specifically with **CPU-first interleaved scheduling**, allowing the 
 - **Deduplication via NMS & Containment:** Eliminates duplicate bounding boxes for the same individual ($\text{IoU} > 0.45$ or nested containment $> 0.75$), while preserving adjacent distinct individuals.
 - **Temporal Grace Period ($0.7\text{s}$):** Retains verified person state across momentary head tilts, blinks, or speaking pauses to eliminate visual strobe-flickering.
 
-### 2. Restricted Zone & Intrusion Detection
+### 2. Persistent Multi-Object Tracking (MOT) & Motion Trajectories
+- **Camera-Isolated Identity Persistence (`PersonTracker`):** Assigns persistent unique track IDs (`Person #1`, `Person #2`...) independently per camera feed, avoiding cross-stream ID pollution.
+- **IoU + Centroid Distance Bipartite Matching:** Matches incoming proposals against active tracks using an adaptive spatial cost matrix, tolerating sudden acceleration, running, or low-frame-rate jitter.
+- **Exponential Moving Average (EMA) Coordinate Smoothing:** Applies $\alpha = 0.65$ smoothing to bounding box coordinates, eliminating high-frequency bounding box jitter.
+- **Lost-Frame Coasting & Re-Identification:** Allows up to 12 frames ($\approx 0.5\text{s}$) of temporary occlusion (turning around, passing behind furniture) before retiring a track, reliably preserving identity when the occupant re-emerges.
+- **Real-Time Trajectory Breadcrumbs:** Dynamically renders smooth fading motion polylines and breadcrumb direction dots representing the last 25 centroid positions of each tracked individual (Green for authorized occupants, Alert Red for intruders).
+- **Track-Aware Intrusion Auditing:** Incident logs record the exact tracked occupant identity (e.g. `Occupant #1 breach detected on camera #1 in RIGHT sector`).
+
+### 3. Restricted Zone, Intrusion & Loitering (Dwell Time) Detection
 - **Preset Security Sectors:** Instant zone coverage including **Right Sector**, **Left Sector**, **Center Box**, and **Corridor**.
 - **Interactive Drag-to-Draw Custom Boundary:** Security operators can draw arbitrary polygonal/rectangular intrusion boundaries directly over the live video feed with dynamic dashed amber preview, automated coordinate translation to native camera resolution ($640\times 480$), and instant API persistence (`/api/cameras/<id>/set-zone`).
 - **Anatomical Anchor & Volumetric Overlap Verification:** Intrusion breaches are evaluated using physical body anchor points (head, torso centroid, base, and mid-height lateral flanks) requiring $\ge 25\%$ volumetric overlap. Grazing background corners or empty bounding box margins never trigger false alarms.
 - **Intruder Gating & Multi-Frame Temporal Confirmation:**
   - Breaching occupants must be verified human candidates ($\text{conf} \ge 0.52, \text{area} \ge 6,500\text{px}^2$).
   - Requires $\ge 2$ consecutive frames in the restricted zone on live feeds before declaring an active intrusion breach. Transient lighting glints or single-frame flickers never trigger sirens or emergency banners.
+- **Suspicious Activity / Loitering Detection (Dwell Time Tracking):**
+  - Continuous per-occupant timer tracks residence time within restricted boundaries (`track_zone_timers[track_id]`).
+  - Configurable threshold (default: $8.0\text{s}$). When dwell time exceeds the limit, the occupant's status escalates to **Suspicious Loitering**.
+  - **Dynamic Box Reticle & Tag Transformation:** The visual reticle transitions to safety amber `(0, 140, 255)` with live dwell badge: `LOITERING #1 [8s] 92%`.
+  - **Amber Alert Banner & Logging:** Top HUD displays `WARNING: SUSPICIOUS LOITERING (Occupant #1 > 8s) - <Camera>` and logs a distinct `SUSPICIOUS LOITERING` incident with snapshot and 5-second video evidence.
+  - **Toggleable Surveillance Guard:** Can be individually enabled/disabled per camera from the grid manager or camera creation modal.
 
-### 3. Armed Weapon & Threat Classification (Knife & Pistol)
+### 4. Armed Weapon & Threat Classification (Knife & Pistol)
 - **Dual-Stage Person-ROI Inference Pipeline:**
   - **Stage A (Global Frame Scan):** Rapid global inference ($480\text{px}$) detects macroscopic firearm displays and unholstered weapons.
   - **Stage B (High-Resolution Zoom ROI):** Dynamically crops a padded bounding region ($+80\text{px}$ horizontal, $+50\text{px}$ vertical) around each detected person at native resolution ($480\text{px}$). Catches narrow bladed knives, angled kitchen knives, and concealed small handguns that downsampling degrades.
@@ -49,7 +63,7 @@ Engineered specifically with **CPU-first interleaved scheduling**, allowing the 
 - **Multi-Frame Temporal Confirmation ($\ge 2$ Consecutive Cycles):** Prevents transient optical noise or rapid gestures from triggering critical alarms.
 - **Incident Debouncing ($10.0\text{s}$ Cooldown):** Prevents repetitive alert flooding for ongoing single events.
 
-### 4. Fire & Smoke Hazard Detection (Dual-Stage D-Fire YOLOv8 Nano)
+### 5. Fire & Smoke Hazard Detection (Dual-Stage D-Fire YOLOv8 Nano)
 - **Dual-Stage Fire Inference Pipeline:**
   - **Stage A (Global Frame Scan @ 480px):** Rapid full-field scan detecting macroscopic combustion events (wastebasket fires, curtains, burning furniture, structural fires, and environmental smoke).
   - **Stage B (High-Resolution Person-ROI Zoom @ 384px):** Dynamically crops a padded bounding region around each detected occupant at native resolution. Enables the neural network to clearly resolve miniature handheld ignition sources (matchsticks, lighters, candles) where downsampling otherwise blurs the flame.
@@ -66,8 +80,7 @@ Engineered specifically with **CPU-first interleaved scheduling**, allowing the 
 - **Dual-Tone Synthesizer Siren:** Dispatches audio alarms via Web Audio API oscillators specifically modulated for combustion emergencies.
 - **Automated Evidence Logging:** Instantaneously records snapshot frames (`cam<id>_fire_<ts>.jpg` / `cam<id>_smoke_<ts>.jpg`) directly into `SecurityIncident` audit logs.
 
-### 5. Low-Resource Hardware Optimization (Dual-Core CPU Friendly)
-Designed to run at consistent high frame rates without overheating on modest hardware:
+### 6. Low-Resource Hardware Optimization (Dual-Core CPU Friendly)
 - **Target Baseline Hardware:** Intel Core i3-1005G1 (2 cores, 4 threads @ 1.20GHz), Intel UHD Graphics (128MB VRAM), 12GB RAM.
 - **Strictly Interleaved Auxiliary Scheduling:**
   - Person Detection runs every tick at $480\text{px}$ ($\sim 35\text{ms}$).
@@ -77,13 +90,17 @@ Designed to run at consistent high frame rates without overheating on modest har
 - **State-Preserving Grace Windows:** When an auxiliary model is interleaved, previous confirmed threat detections are preserved for up to $1.2\text{s}$, completely eliminating visual box flickering while yielding 50% CPU savings.
 - **Instantaneous Forensic Uploads:** Media files and uploaded static images immediately run all three models synchronously on ingestion for zero-wait inspection.
 
-### 6. Real-Time Evidence Snapshotting & Incident Audit
+### 7. Real-Time Evidence Snapshotting, Automated 5-Second Video Clips & Audit
 - **Automatic Evidence Snapshots:** Threat states automatically record high-resolution annotated snapshots to `media/evidence/`.
-- **Database-Backed Incidents:** Logs severity levels (`CRITICAL`, `WARNING`), threat types, camera origins, timestamps, and confidence telemetry into `SecurityIncident` database models.
-- **Evidence Lightbox Viewer:** Inspect snapshot evidence in high-resolution directly from the dashboard or incident logs without page navigation.
-- **CSV Audit Export & History Purging:** One-click CSV audit report generation and log clearing with file cleanup.
+- **Rolling Circular Video Buffer (5-Second MP4 Video Clips):**
+  - Maintains a continuous in-memory circular buffer of the last 75 rendered frames ($\sim 4\text{--}5\text{s}$ at 15-20 FPS) with complete visual overlays, track trajectories, and HUD telemetry.
+  - Whenever an intrusion breach, suspicious loitering, weapon display, or combustion fire/smoke event occurs, an asynchronous background daemon thread records the rolling buffer directly to an MP4 video clip (`cam<id>_<threat>_<ts>.mp4`) using `cv2.VideoWriter`.
+  - Zero performance impact on visual rendering or real-time MJPEG client streams.
+- **Database-Backed Incidents with Video Attachments:** Logs severity levels (`CRITICAL`, `WARNING`, `INFO`), threat types, camera origins, timestamps, confidence telemetry, snapshot images, and `.mp4` video clips directly into `SecurityIncident` database models.
+- **Dual-Mode Evidence Lightbox Viewer:** Inspect high-resolution snapshot evidence and play back the 5-second evidence video clip in a looping HTML5 player directly from the dashboard or incident logs without page navigation.
+- **CSV Audit Export & History Purging:** One-click CSV audit report generation and log clearing with automatic filesystem evidence cleanup.
 
-### 7. Multi-Camera Scalability & Shared AI Worker
+### 8. Multi-Camera Scalability & Shared AI Worker
 - **Multi-Stream Support:** Seamlessly handles local webcams, network RTSP streams, IP Webcam streams, and recorded media files.
 - **Shared AI Inference Worker:** Decouples video capture and rendering from neural network execution. A single synchronized worker schedules round-robin inference across active streams, guaranteeing predictable CPU utilization and preventing thread contention.
 - **Low-Latency Streaming:** Drop-stale buffer architecture for network streams ensures zero latency accumulation.

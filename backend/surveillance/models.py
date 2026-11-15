@@ -26,6 +26,7 @@ class Camera(models.Model):
     person_detection = models.BooleanField(default=True)
     weapon_detection = models.BooleanField(default=True)
     fire_smoke_detection = models.BooleanField(default=True)
+    loitering_detection = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     last_seen = models.DateTimeField(null=True, blank=True)
@@ -51,6 +52,7 @@ class SecurityIncident(models.Model):
     source = models.CharField(max_length=255, default='CAMERA 01 (Webcam)')
     intruder_count = models.IntegerField(default=1)
     snapshot = models.ImageField(upload_to='evidence/', null=True, blank=True)
+    video_clip = models.FileField(upload_to='evidence/', null=True, blank=True)
     details = models.TextField(blank=True, default='')
 
     class Meta:

@@ -207,8 +207,8 @@
                             </td>
                             <td style="padding: 10px 14px; text-align: right;">
                                 {% if inc.snapshot %}
-                                    <button type="button" class="btn btn-outline" onclick="openEvidenceLightbox('{{ inc.snapshot.url }}', 'Incident #SEC-{{ inc.id|stringformat:'04d' }}', '{{ inc.timestamp|date:'Y-m-d H:i:s' }}', '{{ inc.threat_type }}')" style="padding: 4px 10px; font-size: 0.75rem;">
-                                        <i class="fa-solid fa-image"></i> View Frame
+                                    <button type="button" class="btn btn-outline" onclick="openEvidenceLightbox('{{ inc.snapshot.url }}', 'Incident #SEC-{{ inc.id|stringformat:'04d' }}', '{{ inc.timestamp|date:'Y-m-d H:i:s' }}', '{{ inc.threat_type }}', '{% if inc.video_clip %}{{ inc.video_clip.url }}{% endif %}')" style="padding: 4px 10px; font-size: 0.75rem;">
+                                        <i class="fa-solid fa-image"></i> View {% if inc.video_clip %}& Clip{% else %}Frame{% endif %}
                                     </button>
                                 {% else %}
                                     <span style="color: var(--text-light); font-size: 0.75rem;">None</span>
@@ -391,7 +391,7 @@
                 const hasData = (data.breakdown.data.reduce((a, b) => a + b, 0)) > 0;
                 const chartData = hasData ? data.breakdown.data : [1];
                 const chartLabels = hasData ? data.breakdown.labels : ['Perimeter Clear'];
-                const chartColors = hasData ? ['#f59e0b', '#ef4444', '#1d6ff2'] : ['#e2e8f0'];
+                const chartColors = hasData ? ['#ef4444', '#dc2626', '#ea580c', '#d97706', '#1d6ff2'] : ['#e2e8f0'];
 
                 if (aBreakdownChart) {
                     aBreakdownChart.data.labels = chartLabels;

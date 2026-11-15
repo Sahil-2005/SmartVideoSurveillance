@@ -15,6 +15,7 @@ import time
 import os
 import json
 import numpy as np
+import collections
 from datetime import datetime
 # Configure OpenCV ffmpeg capture timeout (5s in microseconds)
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "timeout;5000000")
@@ -506,6 +507,158 @@ def filter_and_suppress_fire_smoke(raw_candidates, detected_persons=None, frame=
     return final_hazards
 
 
+class TrackedPerson:
+    """
+    State container for a persistently tracked human occupant across video frames.
+    Maintains smoothed bounding coordinates, centroid motion history, active dwell time,
+    and lost-frame recovery state.
+    """
+    def __init__(self, track_id, coords, conf, first_seen=None):
+        self.track_id = track_id
+        self.coords = list(coords)  # [x1, y1, x2, y2]
+        self.conf = conf
+        self.centroid = ((coords[0] + coords[2]) / 2.0, (coords[1] + coords[3]) / 2.0)
+        self.first_seen = first_seen or time.time()
+        self.last_seen = self.first_seen
+        self.trajectory = [self.centroid]
+        self.lost_frames = 0
+        self.age_frames = 1
+        self.time_in_zone = 0.0
+        self.is_intruder = False
+
+    def update(self, coords, conf, now=None):
+        now = now or time.time()
+        # Exponential Moving Average (EMA) spatial coordinate smoothing
+        alpha = 0.65
+        self.coords = [
+            int(alpha * n + (1.0 - alpha) * o)
+            for n, o in zip(coords, self.coords)
+        ]
+        self.conf = conf
+        self.centroid = ((self.coords[0] + self.coords[2]) / 2.0, (self.coords[1] + self.coords[3]) / 2.0)
+        self.last_seen = now
+        self.lost_frames = 0
+        self.age_frames += 1
+        self.trajectory.append(self.centroid)
+        if len(self.trajectory) > 25:
+            self.trajectory.pop(0)
+
+    def mark_lost(self):
+        self.lost_frames += 1
+
+
+class PersonTracker:
+    """
+    Multi-Object Tracker (MOT) maintaining persistent human identities across frames.
+    Uses IoU + Centroid Distance bipartite cost matrix with EMA spatial smoothing
+    and lost-frame coasting to prevent ID switching or flicker.
+    """
+    def __init__(self, max_lost=12, max_dist=130):
+        self.next_id = 1
+        self.tracks = {}  # id -> TrackedPerson
+        self.max_lost = max_lost
+        self.max_dist = max_dist
+
+    @staticmethod
+    def _iou(boxA, boxB):
+        xA = max(boxA[0], boxB[0])
+        yA = max(boxA[1], boxB[1])
+        xB = min(boxA[2], boxB[2])
+        yB = min(boxA[3], boxB[3])
+        interArea = max(0, xB - xA) * max(0, yB - yA)
+        if interArea == 0:
+            return 0.0
+        boxAArea = (boxA[2] - boxA[0]) * (boxA[3] - boxA[1])
+        boxBArea = (boxB[2] - boxB[0]) * (boxB[3] - boxB[1])
+        return interArea / float(boxAArea + boxBArea - interArea)
+
+    def update(self, detections, now=None):
+        """
+        Matches incoming detections with active tracks and updates trajectories.
+        detections: list of dicts with 'coords': (x1, y1, x2, y2) and 'conf': float
+        """
+        now = now or time.time()
+        active_ids = list(self.tracks.keys())
+
+        if not detections:
+            to_del = []
+            for tid in active_ids:
+                self.tracks[tid].mark_lost()
+                if self.tracks[tid].lost_frames > self.max_lost:
+                    to_del.append(tid)
+            for tid in to_del:
+                del self.tracks[tid]
+            return [t for t in self.tracks.values() if t.lost_frames <= 1]
+
+        if not active_ids:
+            for det in detections:
+                coords = det['coords'] if isinstance(det, dict) else det
+                conf = det['conf'] if isinstance(det, dict) else 0.80
+                t = TrackedPerson(self.next_id, coords, conf, first_seen=now)
+                self.tracks[self.next_id] = t
+                self.next_id += 1
+            return list(self.tracks.values())
+
+        # Build cost matrix
+        cost_matrix = []
+        for tid in active_ids:
+            t = self.tracks[tid]
+            row = []
+            tcx, tcy = t.centroid
+            for det in detections:
+                dc = det['coords'] if isinstance(det, dict) else det
+                dcx = (dc[0] + dc[2]) / 2.0
+                dcy = (dc[1] + dc[3]) / 2.0
+                dist = np.hypot(tcx - dcx, tcy - dcy)
+                iou = self._iou(t.coords, dc)
+                if iou > 0.10:
+                    cost = (1.0 - iou) * 45.0 + min(55.0, dist * 0.5)
+                else:
+                    cost = 50.0 + dist
+                row.append(cost)
+            cost_matrix.append(row)
+
+        cost_matrix = np.array(cost_matrix)
+
+        matched_tracks = set()
+        matched_dets = set()
+        flat_indices = np.argsort(cost_matrix, axis=None)
+        for idx in flat_indices:
+            r, c = divmod(idx, cost_matrix.shape[1])
+            if r in matched_tracks or c in matched_dets:
+                continue
+            cost = cost_matrix[r, c]
+            if cost > self.max_dist:
+                continue
+            matched_tracks.add(r)
+            matched_dets.add(c)
+            tid = active_ids[r]
+            det = detections[c]
+            dc = det['coords'] if isinstance(det, dict) else det
+            conf = det['conf'] if isinstance(det, dict) else 0.80
+            self.tracks[tid].update(dc, conf, now=now)
+
+        to_del = []
+        for r, tid in enumerate(active_ids):
+            if r not in matched_tracks:
+                self.tracks[tid].mark_lost()
+                if self.tracks[tid].lost_frames > self.max_lost:
+                    to_del.append(tid)
+        for tid in to_del:
+            del self.tracks[tid]
+
+        for c, det in enumerate(detections):
+            if c not in matched_dets:
+                dc = det['coords'] if isinstance(det, dict) else det
+                conf = det['conf'] if isinstance(det, dict) else 0.80
+                t = TrackedPerson(self.next_id, dc, conf, first_seen=now)
+                self.tracks[self.next_id] = t
+                self.next_id += 1
+
+        # Return confirmed active tracks
+        return [t for t in self.tracks.values() if t.lost_frames <= 1]
+
+
 class SharedInferenceWorker:
     """
     Dedicated worker thread executing shared YOLO inference with fair
@@ -747,6 +900,34 @@ class SharedInferenceWorker:
             target_proc.receive_inference_results(detected_persons, detected_weapons, detected_fire_smoke, frame_idx)
 
 
+def save_evidence_clip_async(frame_buffer, output_path, fps=15.0):
+    """
+    Writes rolling circular frame buffer to an MP4 video clip in a background thread.
+    Captures approximately 5 seconds of pre- and post-incident visual context without blocking rendering.
+    """
+    try:
+        frames_snapshot = list(frame_buffer)
+    except Exception:
+        frames_snapshot = []
+
+    def _write(frames):
+        try:
+            if not frames:
+                return
+            h, w = frames[0].shape[:2]
+            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+            out = cv2.VideoWriter(output_path, fourcc, fps, (w, h))
+            for f in frames:
+                out.write(f)
+            out.release()
+            print(f"[EvidenceClip] Successfully saved {len(frames)} frames to {output_path}")
+        except Exception as e:
+            print(f"[EvidenceClip] Error saving video clip {output_path}: {e}")
+
+    if frames_snapshot:
+        threading.Thread(target=_write, args=(frames_snapshot,), name="EvidenceClipWriter", daemon=True).start()
+
+
 class CameraProcessor:
     """
     Independent capture and visual rendering pipeline for a single camera.
@@ -755,7 +936,7 @@ class CameraProcessor:
 
     def __init__(self, camera_id, name, stream_url, camera_type='ip_webcam', location='',
                  zone_mode='right', zone_config=None, person_detection=True, weapon_detection=True,
-                 fire_smoke_detection=True):
+                 fire_smoke_detection=True, loitering_detection=True):
         self.camera_id = camera_id
         self.name = name
         self.stream_url = str(stream_url).strip()
@@ -767,6 +948,7 @@ class CameraProcessor:
         self.person_detection_enabled = person_detection
         self.weapon_detection_enabled = weapon_detection
         self.fire_smoke_detection_enabled = fire_smoke_detection
+        self.loitering_detection_enabled = loitering_detection
 
         # Thread synchronization
         self.lock = threading.Lock()
@@ -792,6 +974,18 @@ class CameraProcessor:
         self.intruder_count = 0
         self.weapon_count = 0
         self.fire_smoke_count = 0
+        self.loitering_count = 0
+
+        # Multi-Object Tracker (MOT) for persistent occupant identities & trajectories
+        self.tracker = PersonTracker()
+
+        # Suspicious activity & loitering dwell time tracking
+        self.track_zone_timers = {}  # track_id -> {'enter_time': float, 'last_seen': float, 'logged': bool}
+        self.loitering_threshold = 8.0  # seconds threshold
+        self.last_loitering_incident_time = 0
+
+        # Circular rolling frame buffer (5-second buffer @ 15-20 FPS for automated MP4 evidence capture)
+        self.circular_frame_buffer = collections.deque(maxlen=75)
 
         # Intrusion temporal confirmation & incident debounce
         self.intruder_threat_counter = 0
@@ -842,7 +1036,7 @@ class CameraProcessor:
 
     def update_settings(self, name=None, stream_url=None, location=None, zone_mode=None,
                         zone_config=None, person_detection=None, weapon_detection=None,
-                        fire_smoke_detection=None):
+                        fire_smoke_detection=None, loitering_detection=None):
         with self.lock:
             if name is not None:
                 self.name = name
@@ -850,6 +1044,7 @@ class CameraProcessor:
                 self.stream_url = str(stream_url).strip()
                 # Need to restart capture with new stream URL
                 self._need_reconnect = True
+                self.tracker = PersonTracker()
             if location is not None:
                 self.location = location
             if zone_mode is not None:
@@ -862,6 +1057,8 @@ class CameraProcessor:
                 self.weapon_detection_enabled = weapon_detection
             if fire_smoke_detection is not None:
                 self.fire_smoke_detection_enabled = fire_smoke_detection
+            if loitering_detection is not None:
+                self.loitering_detection_enabled = loitering_detection
 
     def _resolve_capture_source(self):
         """Parse source url into int (for webcam) or string (for URL/file)."""
@@ -1041,8 +1238,22 @@ class CameraProcessor:
         now = time.time()
         with self.lock:
             if detected_persons is not None:
-                if detected_persons:
-                    self.cached_persons = detected_persons
+                # Update Multi-Object Tracker with verified human proposals
+                tracked_list = self.tracker.update(detected_persons, now=now)
+                self.cached_persons = [
+                    {
+                        'track_id': t.track_id,
+                        'coords': tuple(t.coords),
+                        'conf': t.conf,
+                        'trajectory': list(t.trajectory),
+                        'first_seen': t.first_seen,
+                        'last_seen': t.last_seen,
+                        'time_in_zone': t.time_in_zone,
+                        'lost_frames': t.lost_frames,
+                    }
+                    for t in tracked_list
+                ]
+                if self.cached_persons:
                     self.last_person_seen_time = now
                 else:
                     if not self.is_static_image and (now - self.last_person_seen_time > 0.7):
@@ -1155,11 +1366,48 @@ class CameraProcessor:
                 is_in_zone, anchor_pt = is_person_in_zone(x1, y1, x2, y2, zone_polygon)
                 is_breach = is_confirmed_intruder and is_in_zone and conf >= 0.52 and p_area >= 6500
                 detected_persons_with_zone.append({
+                    'track_id': p.get('track_id', 1),
                     'coords': (x1, y1, x2, y2),
                     'conf': conf,
                     'anchor': anchor_pt,
+                    'trajectory': p.get('trajectory', []),
                     'is_intruder': is_breach
                 })
+
+            # Dwell time tracking in restricted zone for each tracked occupant
+            loitering_tracks = []
+            for p in detected_persons_with_zone:
+                tid = p['track_id']
+                if p['is_intruder']:
+                    if tid not in self.track_zone_timers:
+                        self.track_zone_timers[tid] = {
+                            'enter_time': now,
+                            'last_seen': now,
+                            'dwell_time': 0.0,
+                            'loiter_logged': False,
+                            'last_loiter_log': 0.0
+                        }
+                    else:
+                        self.track_zone_timers[tid]['last_seen'] = now
+                        self.track_zone_timers[tid]['dwell_time'] = now - self.track_zone_timers[tid]['enter_time']
+
+                    dwell = self.track_zone_timers[tid]['dwell_time']
+                    p['dwell_time'] = dwell
+                    if self.loitering_detection_enabled and dwell >= self.loitering_threshold:
+                        p['is_loitering'] = True
+                        loitering_tracks.append(tid)
+                    else:
+                        p['is_loitering'] = False
+                else:
+                    p['is_loitering'] = False
+                    p['dwell_time'] = 0.0
+
+            # Prune zone timers for tracks that left the zone
+            stale_zone_ids = [tid for tid, data in self.track_zone_timers.items() if now - data['last_seen'] > 1.2]
+            for tid in stale_zone_ids:
+                del self.track_zone_timers[tid]
+
+            loitering_count = len(loitering_tracks)
 
             # Weapon confirmation: require 2 detections on video, immediate on static images
             is_confirmed_weapon = (len(cached_w) > 0 and (is_static or weapon_counter >= 2))
@@ -1194,22 +1442,39 @@ class CameraProcessor:
                 cv2.rectangle(display_frame, (min_x, min_y - 20), (min_x + lw + 12, min_y), border_color, -1)
                 cv2.putText(display_frame, label, (min_x + 6, min_y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
 
-            # 2. Render Person Bounding Boxes
+            # 2. Render Person Bounding Boxes & Trajectory Motion Trails
             for p in detected_persons_with_zone:
                 x1, y1, x2, y2 = p['coords']
                 conf = p['conf']
                 hx, hy = p['anchor']
                 is_intruder = p['is_intruder']
+                is_loitering = p.get('is_loitering', False)
+                dwell = int(p.get('dwell_time', 0))
+                track_id = p.get('track_id', 1)
+                trajectory = p.get('trajectory', [])
 
-                if is_intruder:
+                if is_loitering:
+                    box_color = (0, 140, 255)  # Amber / Safety Orange
+                    tag = f"LOITERING #{track_id} [{dwell}s] {conf*100:.0f}%"
+                    cv2.circle(display_frame, (hx, hy), 6, (0, 140, 255), -1, cv2.LINE_AA)
+                    cv2.circle(display_frame, (hx, hy), 12, (0, 140, 255), 2, cv2.LINE_AA)
+                elif is_intruder:
                     box_color = (0, 0, 255)  # Bright Red
-                    tag = f"INTRUDER {conf*100:.0f}%"
+                    tag = f"INTRUDER #{track_id} [{dwell}s] {conf*100:.0f}%" if dwell >= 1 else f"INTRUDER #{track_id} {conf*100:.0f}%"
                     cv2.circle(display_frame, (hx, hy), 6, (0, 0, 255), -1, cv2.LINE_AA)
                     cv2.circle(display_frame, (hx, hy), 12, (0, 0, 255), 2, cv2.LINE_AA)
                 else:
                     box_color = (0, 220, 100)  # Vibrant Green
-                    tag = f"Person {conf*100:.0f}%"
+                    tag = f"Person #{track_id} {conf*100:.0f}%"
                     cv2.circle(display_frame, (hx, hy), 4, (0, 220, 100), -1, cv2.LINE_AA)
+
+                # Render Smooth Motion Trajectory Trail (Fading Breadcrumbs & Polyline)
+                if len(trajectory) >= 2:
+                    trail_pts = np.array([[int(pt[0]), int(pt[1])] for pt in trajectory], np.int32).reshape((-1, 1, 2))
+                    cv2.polylines(display_frame, [trail_pts], isClosed=False, color=box_color, thickness=2, lineType=cv2.LINE_AA)
+                    for i, pt in enumerate(trajectory[-8:]):
+                        r_dot = 2 if i < 4 else 3
+                        cv2.circle(display_frame, (int(pt[0]), int(pt[1])), r_dot, box_color, -1, cv2.LINE_AA)
 
                 cv2.rectangle(display_frame, (x1, y1), (x2, y2), box_color, 2, cv2.LINE_AA)
 
@@ -1257,10 +1522,11 @@ class CameraProcessor:
                     cv2.rectangle(display_frame, (hx1, max(15, hy1 - 20)), (hx1 + htw + 8, max(15, hy1)), h_color, -1)
                     cv2.putText(display_frame, h_tag, (hx1 + 4, max(12, hy1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
 
-            # 5. Flashing Alert Banners & Smart Snapshot Recording
+            # 5. Flashing Alert Banners & Smart Snapshot + Video Clip Recording
             is_fire_threat = fire_count > 0
             is_smoke_threat = smoke_count > 0 and not is_fire_threat
             is_weapon_threat = is_confirmed_weapon
+            is_loitering_threat = loitering_count > 0
             is_intrusion_threat = intruder_count > 0
 
             # Priority 1: Fire & Smoke Hazard Alerts
@@ -1277,9 +1543,14 @@ class CameraProcessor:
                         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
                         evidence_dir = os.path.join(base_dir, 'media', 'evidence')
                         os.makedirs(evidence_dir, exist_ok=True)
-                        snap_name = f"cam{self.camera_id}_fire_{int(time.time())}.jpg"
+                        ts = int(time.time())
+                        snap_name = f"cam{self.camera_id}_fire_{ts}.jpg"
                         snap_path = os.path.join(evidence_dir, snap_name)
                         cv2.imwrite(snap_path, display_frame)
+
+                        clip_name = f"cam{self.camera_id}_fire_{ts}.mp4"
+                        clip_path = os.path.join(evidence_dir, clip_name)
+                        save_evidence_clip_async(self.circular_frame_buffer, clip_path)
 
                         cam_obj = Camera.objects.filter(id=self.camera_id).first()
                         SecurityIncident.objects.create(
@@ -1289,6 +1560,7 @@ class CameraProcessor:
                             source=f"{self.name} ({self.location or 'Hazard Sector'})",
                             intruder_count=fire_count,
                             snapshot=f"evidence/{snap_name}",
+                            video_clip=f"evidence/{clip_name}",
                             details=f"Active combustion fire detected on camera #{self.camera_id} with {fire_hazards[0]['conf']*100:.1f}% confidence."
                         )
                     except Exception as err:
@@ -1306,9 +1578,14 @@ class CameraProcessor:
                         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
                         evidence_dir = os.path.join(base_dir, 'media', 'evidence')
                         os.makedirs(evidence_dir, exist_ok=True)
-                        snap_name = f"cam{self.camera_id}_smoke_{int(time.time())}.jpg"
+                        ts = int(time.time())
+                        snap_name = f"cam{self.camera_id}_smoke_{ts}.jpg"
                         snap_path = os.path.join(evidence_dir, snap_name)
                         cv2.imwrite(snap_path, display_frame)
+
+                        clip_name = f"cam{self.camera_id}_smoke_{ts}.mp4"
+                        clip_path = os.path.join(evidence_dir, clip_name)
+                        save_evidence_clip_async(self.circular_frame_buffer, clip_path)
 
                         cam_obj = Camera.objects.filter(id=self.camera_id).first()
                         SecurityIncident.objects.create(
@@ -1318,6 +1595,7 @@ class CameraProcessor:
                             source=f"{self.name} ({self.location or 'Hazard Sector'})",
                             intruder_count=smoke_count,
                             snapshot=f"evidence/{snap_name}",
+                            video_clip=f"evidence/{clip_name}",
                             details=f"Smoke dispersion hazard detected on camera #{self.camera_id} with {smoke_hazards[0]['conf']*100:.1f}% confidence."
                         )
                     except Exception as err:
@@ -1340,9 +1618,14 @@ class CameraProcessor:
                         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
                         evidence_dir = os.path.join(base_dir, 'media', 'evidence')
                         os.makedirs(evidence_dir, exist_ok=True)
-                        snap_name = f"cam{self.camera_id}_weapon_{int(time.time())}.jpg"
+                        ts = int(time.time())
+                        snap_name = f"cam{self.camera_id}_weapon_{ts}.jpg"
                         snap_path = os.path.join(evidence_dir, snap_name)
                         cv2.imwrite(snap_path, display_frame)
+
+                        clip_name = f"cam{self.camera_id}_weapon_{ts}.mp4"
+                        clip_path = os.path.join(evidence_dir, clip_name)
+                        save_evidence_clip_async(self.circular_frame_buffer, clip_path)
 
                         cam_obj = Camera.objects.filter(id=self.camera_id).first()
                         SecurityIncident.objects.create(
@@ -1352,6 +1635,7 @@ class CameraProcessor:
                             source=f"{self.name} ({self.location or 'Camera feed'})",
                             intruder_count=weapon_count,
                             snapshot=f"evidence/{snap_name}",
+                            video_clip=f"evidence/{clip_name}",
                             details=f"Confirmed weapon threat ({w_name}) detected on camera #{self.camera_id} with {cached_w[0]['conf']*100:.1f}% confidence."
                         )
                     except Exception as err:
@@ -1359,12 +1643,52 @@ class CameraProcessor:
             else:
                 self.weapon_incident_active = False
 
-            if is_intrusion_threat and not is_weapon_threat:
+            # Priority 4: Suspicious Activity / Loitering Alerts & Evidence
+            if is_loitering_threat and not is_weapon_threat and not is_fire_threat and not is_smoke_threat:
+                cv2.rectangle(display_frame, (0, 0), (640, 28), (0, 100, 230), -1)
+                loiter_ids_str = ", ".join([f"#{tid}" for tid in loitering_tracks])
+                cv2.putText(display_frame, f"WARNING: SUSPICIOUS LOITERING ({loiter_ids_str} > {int(self.loitering_threshold)}s) - {self.name}",
+                            (12, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (255, 255, 255), 2, cv2.LINE_AA)
+
+                for tid in loitering_tracks:
+                    timer_data = self.track_zone_timers.get(tid)
+                    if timer_data and (not timer_data['loiter_logged'] or (now - timer_data['last_loiter_log'] > 20.0)):
+                        timer_data['loiter_logged'] = True
+                        timer_data['last_loiter_log'] = now
+                        try:
+                            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                            evidence_dir = os.path.join(base_dir, 'media', 'evidence')
+                            os.makedirs(evidence_dir, exist_ok=True)
+                            ts = int(now)
+                            snap_name = f"cam{self.camera_id}_loiter_{tid}_{ts}.jpg"
+                            snap_path = os.path.join(evidence_dir, snap_name)
+                            cv2.imwrite(snap_path, display_frame)
+
+                            clip_name = f"cam{self.camera_id}_loiter_{tid}_{ts}.mp4"
+                            clip_path = os.path.join(evidence_dir, clip_name)
+                            save_evidence_clip_async(self.circular_frame_buffer, clip_path)
+
+                            dwell_s = int(timer_data['dwell_time'])
+                            cam_obj = Camera.objects.filter(id=self.camera_id).first()
+                            SecurityIncident.objects.create(
+                                camera=cam_obj,
+                                threat_type="SUSPICIOUS LOITERING",
+                                severity='HIGH' if dwell_s >= 15 else 'MEDIUM',
+                                source=f"{self.name} ({self.location or 'Restricted Sector'})",
+                                intruder_count=1,
+                                snapshot=f"evidence/{snap_name}",
+                                video_clip=f"evidence/{clip_name}",
+                                details=f"Occupant #{tid} loitered in {zone_mode.upper()} restricted sector for {dwell_s}s (exceeded {int(self.loitering_threshold)}s threshold)."
+                            )
+                        except Exception as err:
+                            print(f"[CameraProcessor {self.camera_id}] Error logging loitering incident:", err)
+
+            if is_intrusion_threat and not is_weapon_threat and not is_fire_threat and not is_smoke_threat and not is_loitering_threat:
                 cv2.rectangle(display_frame, (0, 0), (640, 28), (0, 0, 220), -1)
                 cv2.putText(display_frame, f"CRITICAL: {intruder_count} INTRUSION EVENT(S) - {self.name}",
                             (12, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 2, cv2.LINE_AA)
 
-                # State change snapshot
+                # State change snapshot & video clip
                 is_new_entry = (self.prev_intruder_count == 0 and intruder_count > 0) or (intruder_count > self.prev_intruder_count)
                 if is_new_entry and (time.time() - self.last_snapshot_time > 2.0):
                     self.last_snapshot_time = time.time()
@@ -1372,11 +1696,18 @@ class CameraProcessor:
                         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
                         evidence_dir = os.path.join(base_dir, 'media', 'evidence')
                         os.makedirs(evidence_dir, exist_ok=True)
-                        snap_name = f"cam{self.camera_id}_intrusion_{int(time.time())}.jpg"
+                        ts = int(time.time())
+                        snap_name = f"cam{self.camera_id}_intrusion_{ts}.jpg"
                         snap_path = os.path.join(evidence_dir, snap_name)
                         cv2.imwrite(snap_path, display_frame)
 
+                        clip_name = f"cam{self.camera_id}_intrusion_{ts}.mp4"
+                        clip_path = os.path.join(evidence_dir, clip_name)
+                        save_evidence_clip_async(self.circular_frame_buffer, clip_path)
+
                         cam_obj = Camera.objects.filter(id=self.camera_id).first()
+                        intruder_tags = [f"#{p.get('track_id', 1)}" for p in detected_persons_with_zone if p['is_intruder']]
+                        intruder_str = f"Occupant {', '.join(intruder_tags)}" if intruder_tags else "Intruder"
                         SecurityIncident.objects.create(
                             camera=cam_obj,
                             threat_type='UNAUTHORIZED INTRUSION',
@@ -1384,7 +1715,8 @@ class CameraProcessor:
                             source=f"{self.name} ({self.location or 'Restricted Sector'})",
                             intruder_count=intruder_count,
                             snapshot=f"evidence/{snap_name}",
-                            details=f"Intruder breach detected on camera #{self.camera_id} in {zone_mode.upper()} sector."
+                            video_clip=f"evidence/{clip_name}",
+                            details=f"{intruder_str} breach detected on camera #{self.camera_id} in {zone_mode.upper()} sector."
                         )
                     except Exception as err:
                         print(f"[CameraProcessor {self.camera_id}] Error logging intrusion incident:", err)
@@ -1394,8 +1726,11 @@ class CameraProcessor:
 
             # Small HUD footer in camera view
             cv2.rectangle(display_frame, (0, 456), (640, 480), (15, 23, 42), -1)
-            hud_text = f"CAM {self.camera_id}: {self.name}  |  PEOPLE: {person_count}  |  INTRUDERS: {intruder_count}  |  WEAPONS: {weapon_count}  |  HAZARDS: {fire_smoke_count}"
-            cv2.putText(display_frame, hud_text, (10, 473), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (148, 163, 184), 1, cv2.LINE_AA)
+            hud_text = f"CAM {self.camera_id}: {self.name}  |  PEOPLE: {person_count}  |  INTRUDERS: {intruder_count}  |  LOITERING: {loitering_count}  |  WEAPONS: {weapon_count}  |  HAZARDS: {fire_smoke_count}"
+            cv2.putText(display_frame, hud_text, (10, 473), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (148, 163, 184), 1, cv2.LINE_AA)
+
+            # Append final annotated frame to rolling circular buffer for automated incident MP4 evidence
+            self.circular_frame_buffer.append(display_frame.copy())
 
             # Update public state
             with self.lock:
@@ -1403,12 +1738,15 @@ class CameraProcessor:
                 self.intruder_count = intruder_count
                 self.weapon_count = weapon_count
                 self.fire_smoke_count = fire_smoke_count
+                self.loitering_count = loitering_count
                 if fire_count > 0:
                     self.status = "FIRE ALERT"
                 elif smoke_count > 0:
                     self.status = "SMOKE ALERT"
                 elif weapon_count > 0:
                     self.status = f"WEAPON ALERT ({cached_w[0]['name']})"
+                elif loitering_count > 0:
+                    self.status = f"LOITERING ALERT ({loitering_count} OCCUPANT(S))"
                 elif intruder_count > 0:
                     self.status = "INTRUSION ALERT"
                 elif person_count > 0:
@@ -1440,6 +1778,7 @@ class CameraProcessor:
     def get_stats(self):
         """Thread-safe snapshot of camera detection stats."""
         with self.lock:
+            loiter_cnt = getattr(self, 'loitering_count', 0)
             return {
                 'camera_id': self.camera_id,
                 'name': self.name,
@@ -1451,7 +1790,8 @@ class CameraProcessor:
                 'intruder_count': self.intruder_count,
                 'weapon_count': self.weapon_count,
                 'fire_smoke_count': self.fire_smoke_count,
-                'alert_active': (self.intruder_count > 0 or self.weapon_count > 0 or self.fire_smoke_count > 0),
+                'loitering_count': loiter_cnt,
+                'alert_active': (self.intruder_count > 0 or self.weapon_count > 0 or self.fire_smoke_count > 0 or loiter_cnt > 0),
                 'zone_mode': self.zone_mode,
                 'zone_config': self.zone_config,
                 'last_seen': self.last_seen.strftime("%H:%M:%S") if self.last_seen else None
@@ -1517,7 +1857,8 @@ class CameraManager:
                         zone_config=cam.zone_config,
                         person_detection=cam.person_detection,
                         weapon_detection=cam.weapon_detection,
-                        fire_smoke_detection=cam.fire_smoke_detection
+                        fire_smoke_detection=cam.fire_smoke_detection,
+                        loitering_detection=getattr(cam, 'loitering_detection', True)
                     )
                     proc.start()
                     self.processors[cam.id] = proc
@@ -1531,7 +1872,8 @@ class CameraManager:
                         zone_config=cam.zone_config,
                         person_detection=cam.person_detection,
                         weapon_detection=cam.weapon_detection,
-                        fire_smoke_detection=cam.fire_smoke_detection
+                        fire_smoke_detection=cam.fire_smoke_detection,
+                        loitering_detection=getattr(cam, 'loitering_detection', True)
                     )
 
             # Stop processors for deactivated or deleted cameras
@@ -1565,7 +1907,8 @@ class CameraManager:
                     zone_config=cam.zone_config,
                     person_detection=cam.person_detection,
                     weapon_detection=cam.weapon_detection,
-                    fire_smoke_detection=cam.fire_smoke_detection
+                    fire_smoke_detection=cam.fire_smoke_detection,
+                    loitering_detection=getattr(cam, 'loitering_detection', True)
                 )
                 if cam.is_active:
                     proc.start()
@@ -1593,7 +1936,8 @@ class CameraManager:
                 zone_config=camera_obj.zone_config,
                 person_detection=camera_obj.person_detection,
                 weapon_detection=camera_obj.weapon_detection,
-                fire_smoke_detection=camera_obj.fire_smoke_detection
+                fire_smoke_detection=camera_obj.fire_smoke_detection,
+                loitering_detection=getattr(camera_obj, 'loitering_detection', True)
             )
             proc.start()
             self.processors[camera_obj.id] = proc
@@ -1617,6 +1961,7 @@ class CameraManager:
         total_intruders = 0
         total_weapons = 0
         total_fire_smoke = 0
+        total_loitering = 0
         online_count = 0
         camera_stats = []
 
@@ -1631,11 +1976,14 @@ class CameraManager:
             total_intruders += stats['intruder_count']
             total_weapons += stats['weapon_count']
             total_fire_smoke += stats.get('fire_smoke_count', 0)
+            total_loitering += stats.get('loitering_count', 0)
 
         if total_fire_smoke > 0:
             system_status = f"CRITICAL: {total_fire_smoke} FIRE/SMOKE HAZARD(S) DETECTED"
         elif total_weapons > 0:
             system_status = f"CRITICAL: {total_weapons} WEAPON(S) DETECTED"
+        elif total_loitering > 0:
+            system_status = f"WARNING: {total_loitering} SUSPICIOUS LOITERING INCIDENT(S)"
         elif total_intruders > 0:
             system_status = f"WARNING: {total_intruders} ZONE INTRUSION(S)"
         elif total_persons > 0:
@@ -1652,7 +2000,8 @@ class CameraManager:
             'total_intruders': total_intruders,
             'total_weapons': total_weapons,
             'total_fire_smoke': total_fire_smoke,
-            'alert_active': (total_intruders > 0 or total_weapons > 0 or total_fire_smoke > 0),
+            'total_loitering': total_loitering,
+            'alert_active': (total_intruders > 0 or total_weapons > 0 or total_fire_smoke > 0 or total_loitering > 0),
             'system_status': system_status,
             'cameras': camera_stats
         }

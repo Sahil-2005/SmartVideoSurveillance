@@ -966,22 +966,38 @@
         </div>
     </div>
 
-    <!-- Evidence Lightbox Modal (For Snapshot Zoom) -->
+    <!-- Evidence Lightbox Modal (For Snapshot Zoom & 5s Video Playback) -->
     <div class="modal-backdrop" id="evidence-lightbox" onclick="if(event.target === this) closeEvidenceLightbox()">
         <div class="modal-window" style="max-width: 860px; max-height: 92vh;">
             <div class="modal-header">
                 <h3 id="lightbox-title"><i class="fa-solid fa-triangle-exclamation" style="color: var(--accent-red);"></i> Threat Evidence Inspection</h3>
                 <button type="button" class="modal-close-btn" onclick="closeEvidenceLightbox()">&times;</button>
             </div>
-            <div class="modal-body" style="padding: 1.2rem; display: flex; flex-direction: column; align-items: center; gap: 1rem;">
-                <div style="position: relative; max-width: 100%; border-radius: 12px; overflow: hidden; border: 1px solid var(--border-card); background: #000;">
+            <div class="modal-body" style="padding: 1.2rem; display: flex; flex-direction: column; align-items: center; gap: 0.9rem;">
+                <!-- Media Viewport (Auto-switches between Image Snapshot & 5-Second Video Loop) -->
+                <div id="lightbox-media-container" style="position: relative; width: 100%; max-height: 60vh; border-radius: 12px; overflow: hidden; border: 1px solid var(--border-card); background: #000; display: flex; justify-content: center; align-items: center;">
                     <img id="lightbox-img" src="" alt="Evidence Snapshot" style="max-width: 100%; max-height: 60vh; object-fit: contain; display: block;">
+                    <video id="lightbox-video" controls autoplay loop playsinline style="max-width: 100%; max-height: 60vh; display: none; background: #000; width: 100%;"></video>
+                </div>
+                <!-- Toggle Switch (Shown if both video clip and snapshot are present) -->
+                <div id="lightbox-media-tabs" style="display: none; gap: 8px;">
+                    <button type="button" id="tab-btn-video" class="btn btn-primary" onclick="switchLightboxTab('video')" style="padding: 4px 14px; font-size: 0.78rem;">
+                        <i class="fa-solid fa-film"></i> 5s Incident Video
+                    </button>
+                    <button type="button" id="tab-btn-img" class="btn btn-outline" onclick="switchLightboxTab('img')" style="padding: 4px 14px; font-size: 0.78rem;">
+                        <i class="fa-solid fa-image"></i> HD Snapshot
+                    </button>
                 </div>
                 <div style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 0.5rem 0.2rem; font-size: 0.82rem; color: var(--text-muted); border-top: 1px solid var(--border-card);">
                     <div id="lightbox-meta">Captured: --</div>
-                    <a id="lightbox-download-btn" href="" download class="btn btn-primary" style="padding: 6px 14px; font-size: 0.78rem;">
-                        <i class="fa-solid fa-download"></i> Download Evidence
-                    </a>
+                    <div style="display: flex; gap: 8px;">
+                        <a id="lightbox-download-video-btn" href="" download class="btn btn-outline" style="padding: 6px 14px; font-size: 0.78rem; display: none;">
+                            <i class="fa-solid fa-film"></i> Download MP4
+                        </a>
+                        <a id="lightbox-download-btn" href="" download class="btn btn-primary" style="padding: 6px 14px; font-size: 0.78rem;">
+                            <i class="fa-solid fa-download"></i> Download Image
+                        </a>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1083,6 +1099,10 @@
                                 <label style="display: flex; align-items: center; gap: 8px; font-size: 0.8rem; cursor: pointer; color: var(--text-heading); font-weight: 600;">
                                     <input type="checkbox" id="add-cam-person" checked style="accent-color: var(--primary-blue); width: 16px; height: 16px;">
                                     <span><i class="fa-solid fa-user-shield" style="color: var(--primary-blue);"></i> Person & Zone</span>
+                                </label>
+                                <label style="display: flex; align-items: center; gap: 8px; font-size: 0.8rem; cursor: pointer; color: var(--text-heading); font-weight: 600;">
+                                    <input type="checkbox" id="add-cam-loitering" checked style="accent-color: var(--primary-blue); width: 16px; height: 16px;">
+                                    <span><i class="fa-solid fa-clock-rotate-left" style="color: #d97706;"></i> Loiter Guard</span>
                                 </label>
                                 <label style="display: flex; align-items: center; gap: 8px; font-size: 0.8rem; cursor: pointer; color: var(--text-heading); font-weight: 600;">
                                     <input type="checkbox" id="add-cam-weapon" checked style="accent-color: var(--primary-blue); width: 16px; height: 16px;">
@@ -1235,23 +1255,68 @@
             img.src = `/video_feed/${camId}/?t=${Date.now()}`;
         }
 
-        // 4. Evidence Lightbox Modal
-        function openEvidenceLightbox(url, title, time, type) {
+        // 4. Evidence Lightbox Modal (Snapshot + 5s MP4 Video Loop)
+        function openEvidenceLightbox(url, title, time, type, videoUrl = null) {
             const modal = document.getElementById('evidence-lightbox');
             const img = document.getElementById('lightbox-img');
+            const video = document.getElementById('lightbox-video');
+            const tabs = document.getElementById('lightbox-media-tabs');
             const titleEl = document.getElementById('lightbox-title');
             const metaEl = document.getElementById('lightbox-meta');
             const dlBtn = document.getElementById('lightbox-download-btn');
+            const dlVideoBtn = document.getElementById('lightbox-download-video-btn');
 
-            if (img) img.src = url;
+            if (img) img.src = url || '';
+            if (dlBtn) dlBtn.href = url || '';
+
+            if (videoUrl && video) {
+                video.src = videoUrl;
+                if (dlVideoBtn) {
+                    dlVideoBtn.href = videoUrl;
+                    dlVideoBtn.style.display = 'inline-flex';
+                }
+                if (tabs) tabs.style.display = 'flex';
+                // Prioritize video playback for live security verification
+                switchLightboxTab('video');
+            } else {
+                if (video) { video.pause(); video.src = ''; video.style.display = 'none'; }
+                if (img) img.style.display = 'block';
+                if (tabs) tabs.style.display = 'none';
+                if (dlVideoBtn) dlVideoBtn.style.display = 'none';
+            }
+
             if (titleEl) titleEl.innerHTML = `<i class="fa-solid fa-triangle-exclamation" style="color: var(--accent-red);"></i> ${title || 'Incident Evidence'}`;
             if (metaEl) metaEl.innerText = `Timestamp: ${time || 'Recorded'} | Threat Classification: ${type || 'Security Breach'}`;
-            if (dlBtn) dlBtn.href = url;
             if (modal) modal.style.display = 'flex';
+        }
+
+        function switchLightboxTab(mode) {
+            const img = document.getElementById('lightbox-img');
+            const video = document.getElementById('lightbox-video');
+            const tabImg = document.getElementById('tab-btn-img');
+            const tabVid = document.getElementById('tab-btn-video');
+
+            if (mode === 'video' && video && video.src) {
+                if (img) img.style.display = 'none';
+                video.style.display = 'block';
+                video.play().catch(e => console.log('Autoplay deferred:', e));
+                if (tabImg) { tabImg.classList.remove('btn-primary'); tabImg.classList.add('btn-outline'); }
+                if (tabVid) { tabVid.classList.remove('btn-outline'); tabVid.classList.add('btn-primary'); }
+            } else {
+                if (video) { video.pause(); video.style.display = 'none'; }
+                if (img) img.style.display = 'block';
+                if (tabImg) { tabImg.classList.remove('btn-outline'); tabImg.classList.add('btn-primary'); }
+                if (tabVid) { tabVid.classList.remove('btn-primary'); tabVid.classList.add('btn-outline'); }
+            }
         }
 
         function closeEvidenceLightbox() {
             const modal = document.getElementById('evidence-lightbox');
+            const video = document.getElementById('lightbox-video');
+            if (video) {
+                video.pause();
+                video.src = '';
+            }
             if (modal) modal.style.display = 'none';
         }
 
@@ -1350,6 +1415,7 @@
                                         </div>
                                         <div style="display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap;">
                                             ${c.person_detection ? '<span style="font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; background: #eff6ff; color: #1d4ed8; font-weight: 600;"><i class=\"fa-solid fa-person\"></i> Person</span>' : ''}
+                                            ${c.loitering_detection ? '<span style="font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; background: #fef3c7; color: #b45309; font-weight: 600;"><i class=\"fa-solid fa-clock-rotate-left\"></i> Loiter</span>' : ''}
                                             ${c.weapon_detection ? '<span style="font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; background: #fef2f2; color: #b91c1c; font-weight: 600;"><i class=\"fa-solid fa-gun\"></i> Weapon</span>' : ''}
                                             ${c.fire_smoke_detection ? '<span style="font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; background: #fff7ed; color: #c2410c; font-weight: 600;"><i class=\"fa-solid fa-fire-flame-curved\"></i> Fire/Smoke</span>' : ''}
                                         </div>
@@ -1448,6 +1514,7 @@
                 formData.append('camera_type', cameraType);
                 formData.append('location', location);
                 formData.append('person_detection', document.getElementById('add-cam-person').checked);
+                formData.append('loitering_detection', document.getElementById('add-cam-loitering') ? document.getElementById('add-cam-loitering').checked : true);
                 formData.append('weapon_detection', document.getElementById('add-cam-weapon').checked);
                 formData.append('fire_smoke_detection', document.getElementById('add-cam-fire').checked);
 

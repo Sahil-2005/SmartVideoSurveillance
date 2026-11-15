@@ -230,7 +230,7 @@
                 <div class="alerts-list">
                     {% if recent_alerts %}
                         {% for alert in recent_alerts %}
-                        <div class="alert-item {% if alert.severity == 'CRITICAL' or 'WEAPON' in alert.threat_type %}alert-critical{% else %}alert-warning{% endif %}" {% if alert.snapshot %}onclick="openEvidenceLightbox('{{ alert.snapshot.url }}', '{{ alert.threat_type }} - {{ alert.camera.name|default:alert.source|escapejs }}', '{{ alert.timestamp|date:'Y-m-d H:i:s' }}', '{{ alert.threat_type }}')" style="cursor: pointer;"{% endif %}>
+                        <div class="alert-item {% if alert.severity == 'CRITICAL' or 'WEAPON' in alert.threat_type %}alert-critical{% else %}alert-warning{% endif %}" {% if alert.snapshot or alert.video_clip %}onclick="openEvidenceLightbox('{{ alert.snapshot.url|default:'' }}', '{{ alert.threat_type }} - {{ alert.camera.name|default:alert.source|escapejs }}', '{{ alert.timestamp|date:'Y-m-d H:i:s' }}', '{{ alert.threat_type }}', '{% if alert.video_clip %}{{ alert.video_clip.url }}{% endif %}')" style="cursor: pointer;"{% endif %}>
                             {% if alert.snapshot %}
                                 <div class="alert-snapshot-thumb" title="Click to inspect snapshot evidence">
                                     <img src="{{ alert.snapshot.url }}" alt="Alert Evidence">
@@ -243,6 +243,8 @@
                                         <i class="fa-solid fa-smog" style="color: #64748b;"></i>
                                     {% elif 'WEAPON' in alert.threat_type %}
                                         <i class="fa-solid fa-gun" style="color: var(--accent-red);"></i>
+                                    {% elif 'LOITER' in alert.threat_type %}
+                                        <i class="fa-solid fa-clock-rotate-left" style="color: #d97706;"></i>
                                     {% else %}
                                         <i class="fa-solid fa-triangle-exclamation" style="color: var(--accent-red);"></i>
                                     {% endif %}
@@ -256,6 +258,8 @@
                                         Smoke Hazard Detected
                                     {% elif 'WEAPON' in alert.threat_type %}
                                         Weapon Detected
+                                    {% elif 'LOITER' in alert.threat_type %}
+                                        Suspicious Loitering Detected
                                     {% elif 'INTRUSION' in alert.threat_type %}
                                         Intrusion Detected
                                     {% else %}
@@ -372,7 +376,7 @@
             <div class="incident-logs-list">
                 {% if recent_incidents %}
                     {% for inc in recent_incidents %}
-                    <div class="incident-row" {% if inc.snapshot %}onclick="openEvidenceLightbox('{{ inc.snapshot.url }}', '{{ inc.threat_type }} - {{ inc.camera.name|default:inc.source|escapejs }}', '{{ inc.timestamp|date:'Y-m-d H:i:s' }}', '{{ inc.threat_type }}')" title="Click to view evidence snapshot"{% else %}onclick="window.location.href='{% url 'logs_dashboard' %}'"{% endif %} style="cursor: pointer;">
+                    <div class="incident-row" {% if inc.snapshot or inc.video_clip %}onclick="openEvidenceLightbox('{{ inc.snapshot.url|default:'' }}', '{{ inc.threat_type }} - {{ inc.camera.name|default:inc.source|escapejs }}', '{{ inc.timestamp|date:'Y-m-d H:i:s' }}', '{{ inc.threat_type }}', '{% if inc.video_clip %}{{ inc.video_clip.url }}{% endif %}')" title="Click to view evidence snapshot & video"{% else %}onclick="window.location.href='{% url 'logs_dashboard' %}'"{% endif %} style="cursor: pointer;">
                         {% if inc.snapshot %}
                             <div class="incident-snapshot-thumb" title="Click to inspect snapshot evidence">
                                 <img src="{{ inc.snapshot.url }}" alt="Snapshot">
@@ -385,6 +389,8 @@
                                     <i class="fa-solid fa-smog" style="color: #64748b;"></i>
                                 {% elif 'WEAPON' in inc.threat_type %}
                                     <i class="fa-solid fa-gun" style="color: var(--accent-red);"></i>
+                                {% elif 'LOITER' in inc.threat_type %}
+                                    <i class="fa-solid fa-clock-rotate-left" style="color: #d97706;"></i>
                                 {% elif 'INTRUSION' in inc.threat_type %}
                                     <i class="fa-solid fa-triangle-exclamation" style="color: var(--accent-red);"></i>
                                 {% else %}
@@ -398,6 +404,8 @@
                                     Fire hazard detected in {{ inc.camera.name|default:inc.source }}
                                 {% elif 'SMOKE' in inc.threat_type %}
                                     Smoke hazard detected in {{ inc.camera.name|default:inc.source }}
+                                {% elif 'LOITER' in inc.threat_type %}
+                                    Suspicious loitering in {{ inc.camera.name|default:inc.source }}
                                 {% elif 'INTRUSION' in inc.threat_type %}
                                     Intrusion detected in {{ inc.camera.name|default:inc.source }}
                                 {% elif 'WEAPON' in inc.threat_type %}
