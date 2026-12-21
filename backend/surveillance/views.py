@@ -266,6 +266,7 @@ def camera_list(request):
             'weapon_detection': c.weapon_detection,
             'fire_smoke_detection': c.fire_smoke_detection,
             'loitering_detection': c.loitering_detection,
+            'object_tracking': getattr(c, 'object_tracking', False),
             'zone_mode': c.zone_mode,
             'zone_config': c.zone_config,
             'last_seen': s.get('last_seen', None)
@@ -293,6 +294,7 @@ def camera_add(request):
         w_detect = request.POST.get('weapon_detection', 'true').lower() in ('true', '1', 'on')
         fs_detect = request.POST.get('fire_smoke_detection', 'true').lower() in ('true', '1', 'on')
         l_detect = request.POST.get('loitering_detection', 'true').lower() in ('true', '1', 'on')
+        t_detect = request.POST.get('object_tracking', 'false').lower() in ('true', '1', 'on')
 
         cam = Camera.objects.create(
             name=name,
@@ -305,7 +307,8 @@ def camera_add(request):
             person_detection=p_detect,
             weapon_detection=w_detect,
             fire_smoke_detection=fs_detect,
-            loitering_detection=l_detect
+            loitering_detection=l_detect,
+            object_tracking=t_detect
         )
 
         mgr = _get_manager()
@@ -349,6 +352,8 @@ def camera_edit(request, camera_id):
             cam.fire_smoke_detection = request.POST.get('fire_smoke_detection').lower() in ('true', '1', 'on')
         if 'loitering_detection' in request.POST:
             cam.loitering_detection = request.POST.get('loitering_detection').lower() in ('true', '1', 'on')
+        if 'object_tracking' in request.POST:
+            cam.object_tracking = request.POST.get('object_tracking').lower() in ('true', '1', 'on')
 
         cam.save()
 
@@ -362,7 +367,8 @@ def camera_edit(request, camera_id):
                 person_detection=cam.person_detection,
                 weapon_detection=cam.weapon_detection,
                 fire_smoke_detection=cam.fire_smoke_detection,
-                loitering_detection=cam.loitering_detection
+                loitering_detection=cam.loitering_detection,
+                object_tracking=cam.object_tracking
             )
         elif cam.is_active:
             mgr.start_camera(cam)

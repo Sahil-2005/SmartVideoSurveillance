@@ -219,9 +219,14 @@ def filter_and_suppress_persons(raw_candidates, frame=None):
             if inter_area > 0:
                 iou = inter_area / float(cand_area + acc_area - inter_area)
                 containment = inter_area / float(min(cand_area, acc_area))
-                # Suppress only if significant IoU (> 0.45) or if an inner candidate
-                # is mostly contained inside a larger box (> 0.75)
-                if iou > 0.45 or containment > 0.75:
+                area_ratio = min(cand_area, acc_area) / float(max(cand_area, acc_area))
+                # Suppress if significant IoU (> 0.45), or if an inner candidate is a low-confidence
+                # fragment / similar-scale duplicate. Preserve distinct high-confidence background people
+                # who happen to be framed inside a foreground person's bounding box.
+                if iou > 0.45:
+                    is_duplicate = True
+                    break
+                if containment > 0.75 and (area_ratio > 0.45 or cand['conf'] < 0.55):
                     is_duplicate = True
                     break
 
@@ -308,13 +313,20 @@ def filter_and_suppress_weapons(raw_weapons, detected_persons=None):
                 continue
         else:
             # KNIFE validation: handheld elongated bladed weapon
-            # Limits area <= 40,000px^2 (allows close-up hand+blade while rejecting full-screen stripes)
-            if area < 600 or area > 40000:
+            # Allows diagonal close-up knives (area <= 45,000px^2, min_dim <= 180px)
+            # while rejecting bulky low-confidence cushions/furniture via tiered confidence gating.
+            if area < 600 or area > 45000:
+                continue
+            if min_dim > 180:
                 continue
             if aspect < 1.30 or aspect > 8.5:
                 continue
-            # Held near and overlapping body: conf >= 0.20. Standalone: conf >= 0.55
-            min_conf = 0.20 if (near_person and body_overlap) else (0.35 if near_person else 0.55)
+            if near_person and body_overlap:
+                min_conf = 0.48 if area >= 12000 else 0.42
+            elif near_person:
+                min_conf = 0.55 if area >= 12000 else 0.50
+            else:
+                min_conf = 0.62
             if conf < min_conf:
                 continue
 
@@ -357,39 +369,39 @@ def filter_and_suppress_weapons(raw_weapons, detected_persons=None):
 
 def is_combustion_color(crop):
     """
-    Verifies that a candidate fire bounding box contains genuine combustion flame incandescence
-    rather than cold daylight, fluorescent lamps, or passive orange/red fabric (clothing, blankets,
-    bags, cushions).
-    
-    Combustion Flame Criteria:
-    - Genuine combustion flames are self-luminous and exhibit high red dominance:
-      mean(R) >= 135 and (mean(R) - mean(B)) >= 30.
-    - OR localized bright incandescent flame core (including small handheld lighters, matches, candles):
-      at least 15% of pixels in the bounding box satisfy (R > 175, R > B + 35, R > G * 0.85).
-    - OR white-hot flame core with incandescent corona (characteristic of intense lighter/match ignition):
-      at least 10% white-hot core (R > 215, G > 185, R >= B) combined with mean(R) >= 140 and mean(R) > mean(B) + 20.
+    Verifies that a candidate fire bounding box contains genuine self-luminous combustion flame
+    rather than passive red/orange fabric (towels, bags, clothing), wooden furniture, or skin.
+
+    Genuine Combustion Flame Criteria (must satisfy Path A OR Path B):
+    - Path A (Incandescent White-Hot / Bright-Yellow Core — matchsticks, lighters, candles, close-up flames):
+      At least 8% of pixels have (R > 235, G > 210, R >= B) with p95(G) >= 225 and (mean(R) - mean(B)) >= 20.
+      Separates glowing flames (42%+ core, p95G=255) from red towels/orange bags (0–0.7% core, p95G<=209).
+    - Path B (Golden/Yellow-Orange Flame Gradient — larger campfires, bonfires, stovetop flames):
+      At least 12% of pixels fall in HSV golden/amber flame hue (10 <= H <= 38, S >= 110, V >= 215)
+      with p95(G) >= 200, mean(R) >= 165, and (mean(R) - mean(B)) >= 45.
+      Excludes passive pure-red pigment (H <= 8 or H >= 170) and brown wood.
     """
     if crop is None or crop.size == 0:
         return False
     b, g, r = cv2.split(crop)
+    n_pixels = float(crop.shape[0] * crop.shape[1])
     mean_r = float(np.mean(r))
     mean_b = float(np.mean(b))
-    mean_g = float(np.mean(g))
-
     r_b_diff = mean_r - mean_b
-    if mean_r >= 135 and r_b_diff >= 30:
+    p95_g = float(np.percentile(g, 95))
+
+    # Path A: Self-luminous incandescent core (matches, lighters, candles, bright flames)
+    white_hot = (r > 235) & (g > 210) & (r >= b)
+    white_hot_pct = np.count_nonzero(white_hot) / n_pixels
+    if white_hot_pct >= 0.08 and p95_g >= 225 and r_b_diff >= 20:
         return True
 
-    # Check for concentrated incandescent flame core (bright fiery pixels)
-    warm_core = (r > 175) & (r > b + 35) & (r > g * 0.85)
-    warm_pct = np.count_nonzero(warm_core) / float(crop.shape[0] * crop.shape[1])
-    if warm_pct >= 0.15:
-        return True
-
-    # White-hot incandescent flame core (characteristic of close-up lighter/match flames)
-    white_hot = (r > 215) & (g > 185) & (r >= b)
-    white_hot_pct = np.count_nonzero(white_hot) / float(crop.shape[0] * crop.shape[1])
-    if white_hot_pct >= 0.10 and mean_r >= 140 and r_b_diff >= 20:
+    # Path B: Active golden/yellow-orange flame gradient (bonfires, larger open flames)
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    h, s, v = cv2.split(hsv)
+    yellow_orange = (h >= 10) & (h <= 38) & (s >= 110) & (v >= 215)
+    yo_pct = np.count_nonzero(yellow_orange) / n_pixels
+    if yo_pct >= 0.12 and p95_g >= 200 and mean_r >= 165 and r_b_diff >= 45:
         return True
 
     return False
@@ -452,7 +464,7 @@ def filter_and_suppress_fire_smoke(raw_candidates, detected_persons=None, frame=
         if w < 10 or h < 10 or area < 150 or area > 260000:
             continue
         if 'FIRE' in name:
-            if conf < 0.20:
+            if conf < 0.35:
                 continue
             if frame is not None:
                 crop = frame[max(0, y1):min(h_f, y2), max(0, x1):min(w_f, x2)]
@@ -802,7 +814,7 @@ class SharedInferenceWorker:
                 try:
                     raw_weapons = []
                     # Stage A: Global Frame Inference (imgsz=480, classes=[0, 3] for Gun & Knife)
-                    w_results = self.weapon_model(frame, conf=0.18, classes=[0, 3], imgsz=480, verbose=False)
+                    w_results = self.weapon_model(frame, conf=0.30, classes=[0, 3], imgsz=480, verbose=False)
                     for r in w_results:
                         for box in r.boxes:
                             wx1, wy1, wx2, wy2 = map(int, box.xyxy[0])
@@ -829,7 +841,7 @@ class SharedInferenceWorker:
                             cy2 = min(h_f, py2 + pad_y)
                             crop = frame[cy1:cy2, cx1:cx2]
                             if crop.shape[0] >= 32 and crop.shape[1] >= 32:
-                                roi_res = self.weapon_model(crop, conf=0.18, classes=[0, 3], imgsz=480, verbose=False)
+                                roi_res = self.weapon_model(crop, conf=0.30, classes=[0, 3], imgsz=480, verbose=False)
                                 for r in roi_res:
                                     for box in r.boxes:
                                         bx1, by1, bx2, by2 = map(int, box.xyxy[0])
@@ -853,7 +865,7 @@ class SharedInferenceWorker:
                     raw_fs = []
 
                     # Stage A: Global Frame Scan (Macroscopic & Environmental Fire/Smoke)
-                    fs_results = self.fire_smoke_model(frame, conf=0.18, imgsz=480, verbose=False)
+                    fs_results = self.fire_smoke_model(frame, conf=0.30, imgsz=480, verbose=False)
                     for r in fs_results:
                         for box in r.boxes:
                             fx1, fy1, fx2, fy2 = map(int, box.xyxy[0])
@@ -878,7 +890,7 @@ class SharedInferenceWorker:
                             cy2 = min(h_f, py2 + 40)
                             p_crop = frame[cy1:cy2, cx1:cx2]
                             if p_crop.shape[0] >= 60 and p_crop.shape[1] >= 60:
-                                crop_res = self.fire_smoke_model(p_crop, conf=0.18, imgsz=384, verbose=False)
+                                crop_res = self.fire_smoke_model(p_crop, conf=0.30, imgsz=384, verbose=False)
                                 for r in crop_res:
                                     for box in r.boxes:
                                         bx1, by1, bx2, by2 = map(int, box.xyxy[0])
@@ -915,7 +927,7 @@ def save_evidence_clip_async(frame_buffer, output_path, fps=15.0):
             if not frames:
                 return
             h, w = frames[0].shape[:2]
-            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+            fourcc = cv2.VideoWriter_fourcc(*'VP80')
             out = cv2.VideoWriter(output_path, fourcc, fps, (w, h))
             for f in frames:
                 out.write(f)
@@ -936,7 +948,7 @@ class CameraProcessor:
 
     def __init__(self, camera_id, name, stream_url, camera_type='ip_webcam', location='',
                  zone_mode='right', zone_config=None, person_detection=True, weapon_detection=True,
-                 fire_smoke_detection=True, loitering_detection=True):
+                 fire_smoke_detection=True, loitering_detection=True, object_tracking=False):
         self.camera_id = camera_id
         self.name = name
         self.stream_url = str(stream_url).strip()
@@ -949,6 +961,7 @@ class CameraProcessor:
         self.weapon_detection_enabled = weapon_detection
         self.fire_smoke_detection_enabled = fire_smoke_detection
         self.loitering_detection_enabled = loitering_detection
+        self.object_tracking_enabled = object_tracking
 
         # Thread synchronization
         self.lock = threading.Lock()
@@ -1036,7 +1049,7 @@ class CameraProcessor:
 
     def update_settings(self, name=None, stream_url=None, location=None, zone_mode=None,
                         zone_config=None, person_detection=None, weapon_detection=None,
-                        fire_smoke_detection=None, loitering_detection=None):
+                        fire_smoke_detection=None, loitering_detection=None, object_tracking=None):
         with self.lock:
             if name is not None:
                 self.name = name
@@ -1059,6 +1072,8 @@ class CameraProcessor:
                 self.fire_smoke_detection_enabled = fire_smoke_detection
             if loitering_detection is not None:
                 self.loitering_detection_enabled = loitering_detection
+            if object_tracking is not None:
+                self.object_tracking_enabled = object_tracking
 
     def _resolve_capture_source(self):
         """Parse source url into int (for webcam) or string (for URL/file)."""
@@ -1284,7 +1299,7 @@ class CameraProcessor:
                 if detected_fire_smoke:
                     self.fire_smoke_threat_counter = min(5, self.fire_smoke_threat_counter + 1)
                     self.last_fire_smoke_seen_time = now
-                    if self.is_static_image or self.fire_smoke_threat_counter >= 2:
+                    if self.is_static_image or self.fire_smoke_threat_counter >= 3:
                         self.cached_fire_smoke = detected_fire_smoke
                 else:
                     if not self.is_static_image:
@@ -1413,8 +1428,8 @@ class CameraProcessor:
             is_confirmed_weapon = (len(cached_w) > 0 and (is_static or weapon_counter >= 2))
             weapon_count = len(cached_w) if is_confirmed_weapon else 0
 
-            # Fire & Smoke confirmation
-            is_confirmed_fs = (len(cached_fs) > 0 and (is_static or fs_counter >= 2))
+            # Fire & Smoke confirmation (require 3 consecutive detections on live video)
+            is_confirmed_fs = (len(cached_fs) > 0 and (is_static or fs_counter >= 3))
             fire_smoke_count = len(cached_fs) if is_confirmed_fs else 0
             fire_hazards = [h for h in cached_fs if 'FIRE' in h['name']] if is_confirmed_fs else []
             smoke_hazards = [h for h in cached_fs if 'SMOKE' in h['name']] if is_confirmed_fs else []
@@ -1442,7 +1457,7 @@ class CameraProcessor:
                 cv2.rectangle(display_frame, (min_x, min_y - 20), (min_x + lw + 12, min_y), border_color, -1)
                 cv2.putText(display_frame, label, (min_x + 6, min_y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
 
-            # 2. Render Person Bounding Boxes & Trajectory Motion Trails
+            # 2. Render Person Bounding Boxes & Optional Trajectory Motion Trails
             for p in detected_persons_with_zone:
                 x1, y1, x2, y2 = p['coords']
                 conf = p['conf']
@@ -1452,29 +1467,43 @@ class CameraProcessor:
                 dwell = int(p.get('dwell_time', 0))
                 track_id = p.get('track_id', 1)
                 trajectory = p.get('trajectory', [])
+                id_str = f" #{track_id}" if self.object_tracking_enabled else ""
 
                 if is_loitering:
                     box_color = (0, 140, 255)  # Amber / Safety Orange
-                    tag = f"LOITERING #{track_id} [{dwell}s] {conf*100:.0f}%"
+                    tag = f"LOITERING{id_str} [{dwell}s] {conf*100:.0f}%"
                     cv2.circle(display_frame, (hx, hy), 6, (0, 140, 255), -1, cv2.LINE_AA)
                     cv2.circle(display_frame, (hx, hy), 12, (0, 140, 255), 2, cv2.LINE_AA)
                 elif is_intruder:
                     box_color = (0, 0, 255)  # Bright Red
-                    tag = f"INTRUDER #{track_id} [{dwell}s] {conf*100:.0f}%" if dwell >= 1 else f"INTRUDER #{track_id} {conf*100:.0f}%"
+                    tag = f"INTRUDER{id_str} [{dwell}s] {conf*100:.0f}%" if dwell >= 1 else f"INTRUDER{id_str} {conf*100:.0f}%"
                     cv2.circle(display_frame, (hx, hy), 6, (0, 0, 255), -1, cv2.LINE_AA)
                     cv2.circle(display_frame, (hx, hy), 12, (0, 0, 255), 2, cv2.LINE_AA)
                 else:
                     box_color = (0, 220, 100)  # Vibrant Green
-                    tag = f"Person #{track_id} {conf*100:.0f}%"
+                    tag = f"Person{id_str} {conf*100:.0f}%"
                     cv2.circle(display_frame, (hx, hy), 4, (0, 220, 100), -1, cv2.LINE_AA)
 
-                # Render Smooth Motion Trajectory Trail (Fading Breadcrumbs & Polyline)
-                if len(trajectory) >= 2:
-                    trail_pts = np.array([[int(pt[0]), int(pt[1])] for pt in trajectory], np.int32).reshape((-1, 1, 2))
-                    cv2.polylines(display_frame, [trail_pts], isClosed=False, color=box_color, thickness=2, lineType=cv2.LINE_AA)
-                    for i, pt in enumerate(trajectory[-8:]):
-                        r_dot = 2 if i < 4 else 3
-                        cv2.circle(display_frame, (int(pt[0]), int(pt[1])), r_dot, box_color, -1, cv2.LINE_AA)
+                # Render Clean, Alpha-Blended Motion Trajectory Trail (only when Object Tracking is enabled & subject is moving)
+                if self.object_tracking_enabled and len(trajectory) >= 2:
+                    # Filter out stationary micro-jitter (< 6px) so stationary subjects don't get clumpy dots on their face
+                    filtered_pts = [trajectory[0]]
+                    for pt in trajectory[1:]:
+                        if np.hypot(pt[0] - filtered_pts[-1][0], pt[1] - filtered_pts[-1][1]) >= 6.0:
+                            filtered_pts.append(pt)
+                    if len(filtered_pts) >= 2:
+                        trail_overlay = display_frame.copy()
+                        # Offset trail slightly toward lower-body/base if subject is large, or draw smooth tapered segments
+                        for idx in range(1, len(filtered_pts)):
+                            pt1 = (int(filtered_pts[idx - 1][0]), int(filtered_pts[idx - 1][1]))
+                            pt2 = (int(filtered_pts[idx][0]), int(filtered_pts[idx][1]))
+                            thickness = 1 if idx < len(filtered_pts) // 2 else 2
+                            cv2.line(trail_overlay, pt1, pt2, box_color, thickness, cv2.LINE_AA)
+                        # Single clean directional head dot at the latest position
+                        head_pt = (int(filtered_pts[-1][0]), int(filtered_pts[-1][1]))
+                        cv2.circle(trail_overlay, head_pt, 4, box_color, -1, cv2.LINE_AA)
+                        cv2.circle(trail_overlay, head_pt, 6, (255, 255, 255), 1, cv2.LINE_AA)
+                        cv2.addWeighted(trail_overlay, 0.55, display_frame, 0.45, 0, display_frame)
 
                 cv2.rectangle(display_frame, (x1, y1), (x2, y2), box_color, 2, cv2.LINE_AA)
 
@@ -1548,7 +1577,7 @@ class CameraProcessor:
                         snap_path = os.path.join(evidence_dir, snap_name)
                         cv2.imwrite(snap_path, display_frame)
 
-                        clip_name = f"cam{self.camera_id}_fire_{ts}.mp4"
+                        clip_name = f"cam{self.camera_id}_fire_{ts}.webm"
                         clip_path = os.path.join(evidence_dir, clip_name)
                         save_evidence_clip_async(self.circular_frame_buffer, clip_path)
 
@@ -1583,7 +1612,7 @@ class CameraProcessor:
                         snap_path = os.path.join(evidence_dir, snap_name)
                         cv2.imwrite(snap_path, display_frame)
 
-                        clip_name = f"cam{self.camera_id}_smoke_{ts}.mp4"
+                        clip_name = f"cam{self.camera_id}_smoke_{ts}.webm"
                         clip_path = os.path.join(evidence_dir, clip_name)
                         save_evidence_clip_async(self.circular_frame_buffer, clip_path)
 
@@ -1623,7 +1652,7 @@ class CameraProcessor:
                         snap_path = os.path.join(evidence_dir, snap_name)
                         cv2.imwrite(snap_path, display_frame)
 
-                        clip_name = f"cam{self.camera_id}_weapon_{ts}.mp4"
+                        clip_name = f"cam{self.camera_id}_weapon_{ts}.webm"
                         clip_path = os.path.join(evidence_dir, clip_name)
                         save_evidence_clip_async(self.circular_frame_buffer, clip_path)
 
@@ -1664,7 +1693,7 @@ class CameraProcessor:
                             snap_path = os.path.join(evidence_dir, snap_name)
                             cv2.imwrite(snap_path, display_frame)
 
-                            clip_name = f"cam{self.camera_id}_loiter_{tid}_{ts}.mp4"
+                            clip_name = f"cam{self.camera_id}_loiter_{tid}_{ts}.webm"
                             clip_path = os.path.join(evidence_dir, clip_name)
                             save_evidence_clip_async(self.circular_frame_buffer, clip_path)
 
@@ -1701,7 +1730,7 @@ class CameraProcessor:
                         snap_path = os.path.join(evidence_dir, snap_name)
                         cv2.imwrite(snap_path, display_frame)
 
-                        clip_name = f"cam{self.camera_id}_intrusion_{ts}.mp4"
+                        clip_name = f"cam{self.camera_id}_intrusion_{ts}.webm"
                         clip_path = os.path.join(evidence_dir, clip_name)
                         save_evidence_clip_async(self.circular_frame_buffer, clip_path)
 
@@ -1791,6 +1820,7 @@ class CameraProcessor:
                 'weapon_count': self.weapon_count,
                 'fire_smoke_count': self.fire_smoke_count,
                 'loitering_count': loiter_cnt,
+                'object_tracking': self.object_tracking_enabled,
                 'alert_active': (self.intruder_count > 0 or self.weapon_count > 0 or self.fire_smoke_count > 0 or loiter_cnt > 0),
                 'zone_mode': self.zone_mode,
                 'zone_config': self.zone_config,
@@ -1858,7 +1888,8 @@ class CameraManager:
                         person_detection=cam.person_detection,
                         weapon_detection=cam.weapon_detection,
                         fire_smoke_detection=cam.fire_smoke_detection,
-                        loitering_detection=getattr(cam, 'loitering_detection', True)
+                        loitering_detection=getattr(cam, 'loitering_detection', True),
+                        object_tracking=getattr(cam, 'object_tracking', False)
                     )
                     proc.start()
                     self.processors[cam.id] = proc
@@ -1873,7 +1904,8 @@ class CameraManager:
                         person_detection=cam.person_detection,
                         weapon_detection=cam.weapon_detection,
                         fire_smoke_detection=cam.fire_smoke_detection,
-                        loitering_detection=getattr(cam, 'loitering_detection', True)
+                        loitering_detection=getattr(cam, 'loitering_detection', True),
+                        object_tracking=getattr(cam, 'object_tracking', False)
                     )
 
             # Stop processors for deactivated or deleted cameras
@@ -1908,7 +1940,8 @@ class CameraManager:
                     person_detection=cam.person_detection,
                     weapon_detection=cam.weapon_detection,
                     fire_smoke_detection=cam.fire_smoke_detection,
-                    loitering_detection=getattr(cam, 'loitering_detection', True)
+                    loitering_detection=getattr(cam, 'loitering_detection', True),
+                    object_tracking=getattr(cam, 'object_tracking', False)
                 )
                 if cam.is_active:
                     proc.start()
@@ -1937,7 +1970,8 @@ class CameraManager:
                 person_detection=camera_obj.person_detection,
                 weapon_detection=camera_obj.weapon_detection,
                 fire_smoke_detection=camera_obj.fire_smoke_detection,
-                loitering_detection=getattr(camera_obj, 'loitering_detection', True)
+                loitering_detection=getattr(camera_obj, 'loitering_detection', True),
+                object_tracking=getattr(camera_obj, 'object_tracking', False)
             )
             proc.start()
             self.processors[camera_obj.id] = proc

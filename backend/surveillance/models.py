@@ -27,6 +27,7 @@ class Camera(models.Model):
     weapon_detection = models.BooleanField(default=True)
     fire_smoke_detection = models.BooleanField(default=True)
     loitering_detection = models.BooleanField(default=True)
+    object_tracking = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     last_seen = models.DateTimeField(null=True, blank=True)

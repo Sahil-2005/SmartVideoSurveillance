@@ -1112,6 +1112,10 @@
                                     <input type="checkbox" id="add-cam-fire" checked style="accent-color: var(--primary-blue); width: 16px; height: 16px;">
                                     <span><i class="fa-solid fa-fire-flame-curved" style="color: #ea580c;"></i> Fire & Smoke</span>
                                 </label>
+                                <label style="display: flex; align-items: center; gap: 8px; font-size: 0.8rem; cursor: pointer; color: var(--text-heading); font-weight: 600;">
+                                    <input type="checkbox" id="add-cam-tracking" style="accent-color: var(--primary-blue); width: 16px; height: 16px;">
+                                    <span><i class="fa-solid fa-route" style="color: #0d9488;"></i> Object Tracking</span>
+                                </label>
                             </div>
                         </div>
 
@@ -1418,10 +1422,14 @@
                                             ${c.loitering_detection ? '<span style="font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; background: #fef3c7; color: #b45309; font-weight: 600;"><i class=\"fa-solid fa-clock-rotate-left\"></i> Loiter</span>' : ''}
                                             ${c.weapon_detection ? '<span style="font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; background: #fef2f2; color: #b91c1c; font-weight: 600;"><i class=\"fa-solid fa-gun\"></i> Weapon</span>' : ''}
                                             ${c.fire_smoke_detection ? '<span style="font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; background: #fff7ed; color: #c2410c; font-weight: 600;"><i class=\"fa-solid fa-fire-flame-curved\"></i> Fire/Smoke</span>' : ''}
+                                            ${c.object_tracking ? '<span style="font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; background: #f0fdfa; color: #0f766e; font-weight: 600;"><i class=\"fa-solid fa-route\"></i> Tracking</span>' : ''}
                                         </div>
                                     </div>
                                 </div>
                                 <div style="display: flex; align-items: center; gap: 8px;">
+                                    <button type="button" class="btn btn-outline" onclick="toggleCameraTracking(${c.id}, ${c.object_tracking ? 'true' : 'false'})" style="padding: 6px 10px; font-size: 0.78rem; color: ${c.object_tracking ? '#0f766e' : '#64748b'}; border-color: ${c.object_tracking ? '#99f6e4' : 'var(--border-card)'};" title="Toggle Object Tracking & Motion Trails">
+                                        <i class="fa-solid fa-route"></i> ${c.object_tracking ? 'Track: ON' : 'Track: OFF'}
+                                    </button>
                                     <button type="button" class="btn btn-outline" onclick="toggleCameraModal(${c.id}, ${c.is_active})" style="padding: 6px 12px; font-size: 0.78rem; color: ${c.is_active ? '#ef4444' : '#059669'};">
                                         <i class="fa-solid ${c.is_active ? 'fa-pause' : 'fa-play'}"></i> ${c.is_active ? 'Disable' : 'Enable'}
                                     </button>
@@ -1517,6 +1525,7 @@
                 formData.append('loitering_detection', document.getElementById('add-cam-loitering') ? document.getElementById('add-cam-loitering').checked : true);
                 formData.append('weapon_detection', document.getElementById('add-cam-weapon').checked);
                 formData.append('fire_smoke_detection', document.getElementById('add-cam-fire').checked);
+                formData.append('object_tracking', document.getElementById('add-cam-tracking') ? document.getElementById('add-cam-tracking').checked : false);
 
                 const res = await fetch('/api/cameras/add', {
                     method: 'POST',
@@ -1541,6 +1550,27 @@
             } finally {
                 btn.disabled = false;
                 btn.innerHTML = '<i class="fa-solid fa-circle-check"></i> Add Camera & Start Stream';
+            }
+        }
+
+        async function toggleCameraTracking(camId, curTracking) {
+            try {
+                let formData = new FormData();
+                formData.append('object_tracking', (!curTracking).toString());
+                const res = await fetch(`/api/cameras/${camId}/edit`, {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': csrfToken },
+                    body: formData
+                });
+                const data = await res.json();
+                if (data.status === 'success') {
+                    loadCameraListModal();
+                    if (window.refreshCameraDashboard) window.refreshCameraDashboard();
+                } else {
+                    alert(data.message || 'Failed to update tracking setting');
+                }
+            } catch (err) {
+                console.error('Error toggling object tracking:', err);
             }
         }
 
