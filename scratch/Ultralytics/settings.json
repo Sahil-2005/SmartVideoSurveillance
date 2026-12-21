@@ -1,0 +1,19 @@
+{
+  "settings_version": "0.0.8",
+  "datasets_dir": "E:\\Freelance\\datasets",
+  "weights_dir": "E:\\Freelance\\SmartVideoSurveillance\\weights",
+  "runs_dir": "E:\\Freelance\\SmartVideoSurveillance\\runs",
+  "uuid": "32b72e08941cdc5a269c2e2d54dc57331d18b07be842235f8529ddffcf8caa5f",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "mlflow": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": true
+}
