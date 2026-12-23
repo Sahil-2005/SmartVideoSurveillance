@@ -1,109 +1,64 @@
 # Smart Video Surveillance & Threat Detection System
 
-[![Python](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![Django](https://img.shields.io/badge/Django-5.x-green.svg)](https://www.djangoproject.com/)
-[![YOLO](https://img.shields.io/badge/YOLO-v11n%20%7C%20v8n%20%7C%20D--Fire-yellow.svg)](https://github.com/ultralytics/ultralytics)
-[![OpenCV](https://img.shields.io/badge/OpenCV-5.x-red.svg)](https://opencv.org/)
+[![YOLO](https://img.shields.io/badge/YOLO-v11n%20%7C%20v8n-yellow.svg)](https://github.com/ultralytics/ultralytics)
+[![OpenCV](https://img.shields.io/badge/OpenCV-4.x-red.svg)](https://opencv.org/)
 [![License](https://img.shields.io/badge/License-MIT-purple.svg)](LICENSE)
 
-An enterprise-ready, AI-driven Smart CCTV Surveillance, Threat Detection, and Hazard Warning Platform engineered for real-time monitoring across live video feeds (webcams, RTSP/IP cameras) and forensic media uploads. Built on top of **Django**, **OpenCV**, and **Ultralytics YOLO (YOLO11n, custom weapon YOLOv8n, and fine-tuned D-Fire YOLOv8n)**, the system delivers high-precision person tracking, custom restricted zone intrusion boundaries, armed weapon identification (knife & pistol), real-time fire and smoke combustion hazard alerting, automated evidence snapshot logging, and interactive security telemetry.
-
-Engineered specifically with **CPU-first interleaved scheduling**, allowing the entire multi-model AI suite to operate seamlessly on standard low-power laptops (e.g. Intel Core i3 dual-core CPUs with integrated graphics) with sub-second latency and zero thermal throttling.
+An AI-driven **Smart CCTV Surveillance and Threat Detection System** designed to monitor live video feeds (laptop/USB webcams, Android IP Webcam, RTSP streams) and uploaded media files. Built with **Django**, **OpenCV**, and **Ultralytics YOLO (`yolo11n.pt`, `weapon_yolov8n.pt`, `fire_smoke_yolov8n.pt`)**, it combines real-time multi-threat detection, restricted-zone intrusion & loitering detection, opt-in object tracking, automated 5-second pre+post incident video clips, live analytics dashboards, and hot-reloadable AI threshold settings.
 
 ---
 
 ## Key Capabilities & Features
 
-### 1. High-Precision Person Detection & Adaptive Human Geometry
-- **Calibrated Confidence Gate ($\text{conf} \ge 0.50$):** Eliminates low-confidence inanimate proposals (folded laundry piles on beds, chairs with coats, hanging towels, and bags) which typically score $0.35 - 0.48$.
-- **Morphological Human Aspect Ratio & Tapering:**
-  - **Close-Up Webcam Occupants ($w \ge 220\text{px}$ or $\text{area} \ge 40,000\text{px}^2$):** Broad torso/chest crops spanning the frame allow $0.55 \le \text{aspect} \le 4.20$.
-  - **Mid-Range & Distant Room Occupants ($w < 220\text{px}$ and $\text{area} < 40,000\text{px}^2$):** Humans (standing, seated, or crouching) are strictly vertically oriented ($\text{aspect} \ge 1.08$). This physically rejects squarish/horizontal lumps like piles of folded clothes ($\text{aspect} \approx 0.93$), pillows, blankets, and bags.
-- **Small-Scale Precision Gating:** Objects smaller than $9,000\text{px}^2$ must meet high confidence ($\text{conf} \ge 0.65$), preventing small plush toys, shoes, or shelf items from registering as people.
-- **Anti-Limb & Hand Rejection:** Strictly eliminates isolated waving hands or arms ($\text{area} < 8,500\text{px}^2$ with $w < 50\text{px}$ or extreme aspect ratios). Raising a hand or gesturing never inflates headcounts or registers as an occupant.
-- **Deduplication via NMS & Containment:** Eliminates duplicate bounding boxes for the same individual ($\text{IoU} > 0.45$ or nested containment $> 0.75$), while preserving adjacent distinct individuals.
-- **Temporal Grace Period ($0.7\text{s}$):** Retains verified person state across momentary head tilts, blinks, or speaking pauses to eliminate visual strobe-flickering.
+### 1. Person Detection & Multi-Person Handling
+- **Model:** `yolo11n.pt` (COCO `person` class) at `480px`.
+- **Complete-Person Geometry & Anti-Limb Filtering:** Rejects isolated hands/arms and low-confidence clutter.
+- **Background-Person Preservation:** Smart NMS + containment deduplication (`IoU > 0.45`, or `containment > 0.75` only for fragments/similar-scale duplicates) keeps high-confidence background people visible even when framed inside a foreground person's bounding box.
+- **Temporal Grace Period (`0.7s`):** Prevents bounding box flicker during blinks or momentary head tilts.
 
-### 2. Persistent Multi-Object Tracking (MOT) & Motion Trajectories
-- **Camera-Isolated Identity Persistence (`PersonTracker`):** Assigns persistent unique track IDs (`Person #1`, `Person #2`...) independently per camera feed, avoiding cross-stream ID pollution.
-- **IoU + Centroid Distance Bipartite Matching:** Matches incoming proposals against active tracks using an adaptive spatial cost matrix, tolerating sudden acceleration, running, or low-frame-rate jitter.
-- **Exponential Moving Average (EMA) Coordinate Smoothing:** Applies $\alpha = 0.65$ smoothing to bounding box coordinates, eliminating high-frequency bounding box jitter.
-- **Lost-Frame Coasting & Re-Identification:** Allows up to 12 frames ($\approx 0.5\text{s}$) of temporary occlusion (turning around, passing behind furniture) before retiring a track, reliably preserving identity when the occupant re-emerges.
-- **Real-Time Trajectory Breadcrumbs:** Dynamically renders smooth fading motion polylines and breadcrumb direction dots representing the last 25 centroid positions of each tracked individual (Green for authorized occupants, Alert Red for intruders).
-- **Track-Aware Intrusion Auditing:** Incident logs record the exact tracked occupant identity (e.g. `Occupant #1 breach detected on camera #1 in RIGHT sector`).
+### 2. Opt-In Object Tracking & Motion Trails
+- **Disabled by Default:** Controlled per camera via `object_tracking` (`Track: ON/OFF` button in the Multi-Camera Grid Manager and checkbox when adding a camera).
+- **Clean Rendering:** When **OFF**, displays clean `Person 93%` / `INTRUDER 93%` boxes with no ID clutter or trails. When **ON**, assigns persistent IDs (`Person #1`, `INTRUDER #1`), filters stationary micro-jitter (`< 6px`), and renders a semi-transparent, tapered motion trail.
 
-### 3. Restricted Zone, Intrusion & Loitering (Dwell Time) Detection
-- **Preset Security Sectors:** Instant zone coverage including **Right Sector**, **Left Sector**, **Center Box**, and **Corridor**.
-- **Interactive Drag-to-Draw Custom Boundary:** Security operators can draw arbitrary polygonal/rectangular intrusion boundaries directly over the live video feed with dynamic dashed amber preview, automated coordinate translation to native camera resolution ($640\times 480$), and instant API persistence (`/api/cameras/<id>/set-zone`).
-- **Anatomical Anchor & Volumetric Overlap Verification:** Intrusion breaches are evaluated using physical body anchor points (head, torso centroid, base, and mid-height lateral flanks) requiring $\ge 25\%$ volumetric overlap. Grazing background corners or empty bounding box margins never trigger false alarms.
-- **Intruder Gating & Multi-Frame Temporal Confirmation:**
-  - Breaching occupants must be verified human candidates ($\text{conf} \ge 0.52, \text{area} \ge 6,500\text{px}^2$).
-  - Requires $\ge 2$ consecutive frames in the restricted zone on live feeds before declaring an active intrusion breach. Transient lighting glints or single-frame flickers never trigger sirens or emergency banners.
-- **Suspicious Activity / Loitering Detection (Dwell Time Tracking):**
-  - Continuous per-occupant timer tracks residence time within restricted boundaries (`track_zone_timers[track_id]`).
-  - Configurable threshold (default: $8.0\text{s}$). When dwell time exceeds the limit, the occupant's status escalates to **Suspicious Loitering**.
-  - **Dynamic Box Reticle & Tag Transformation:** The visual reticle transitions to safety amber `(0, 140, 255)` with live dwell badge: `LOITERING #1 [8s] 92%`.
-  - **Amber Alert Banner & Logging:** Top HUD displays `WARNING: SUSPICIOUS LOITERING (Occupant #1 > 8s) - <Camera>` and logs a distinct `SUSPICIOUS LOITERING` incident with snapshot and 5-second video evidence.
-  - **Toggleable Surveillance Guard:** Can be individually enabled/disabled per camera from the grid manager or camera creation modal.
+### 3. Restricted Zone Intrusion & Loitering Detection
+- **Preset Sectors:** `right`, `left`, `center`, `corridor`, or `off`.
+- **Interactive Drag-to-Draw Custom Zones:** Draw custom restricted boundaries directly over the live video feed in **Focus View**; coordinates normalize to `640×480` and persist via `/api/cameras/<id>/set-zone`.
+- **Anatomical Anchor & Overlap Gating:** Confirms actual body overlap before raising an `UNAUTHORIZED INTRUSION` alert (`>= 2` consecutive detections on live feeds).
+- **Suspicious Activity / Loitering:** Tracks per-occupant dwell time inside restricted zones. When dwell time exceeds the configurable threshold (default: `8s`), escalates to **amber reticle** (`LOITERING #1 [8s]`), alert banner, and dedicated `SUSPICIOUS LOITERING` incident logging.
 
-### 4. Armed Weapon & Threat Classification (Knife & Pistol)
-- **Dual-Stage Person-ROI Inference Pipeline:**
-  - **Stage A (Global Frame Scan):** Rapid global inference ($480\text{px}$) detects macroscopic firearm displays and unholstered weapons.
-  - **Stage B (High-Resolution Zoom ROI):** Dynamically crops a padded bounding region ($+80\text{px}$ horizontal, $+50\text{px}$ vertical) around each detected person at native resolution ($480\text{px}$). Catches narrow bladed knives, angled kitchen knives, and concealed small handguns that downsampling degrades.
-- **Physical Handgun Geometry Filtering (Pistol / Gun):**
-  - Handgun area strictly constrained: $800\text{px}^2 \le \text{area} \le 11,000\text{px}^2$, $\text{max\_dimension} \le 120\text{px}$, and $\text{aspect} \le 1.85$.
-  - This eliminates false alarms on floral cushions ($22,500\text{px}^2$), dark doorframes, ceiling beams, and human heads/neck shadows.
-  - Confidence threshold: $\ge 0.40$ when held near a person, $\ge 0.65$ for standalone handguns.
-- **Elongated Bladed Tool Geometry (Knife):**
-  - Knives exhibit elongated slender geometry: $1.30 \le \text{aspect} \le 8.5$, $600\text{px}^2 \le \text{area} \le 40,000\text{px}^2$.
-  - **Overhead Fixture & Clothesline Rejection:** Any candidate extending high above head level ($wy_1 < py_1 - 35\text{px}$) must horizontally overlap the occupant's body, strictly rejecting floating doorway headers, hanging clotheslines, and curtain edges.
-  - **Calibrated Proximity Thresholds:** Handheld knives physically overlapping the occupant body require $\text{conf} \ge 0.20$; non-overlapping adjacent candidates require $\text{conf} \ge 0.35$; standalone bladed objects require $\text{conf} \ge 0.55$.
-  - Conflict resolution: Overlapping blade-grip proposals prioritize knife classification over pistol grips.
-- **Overhead Fixture Rejection:** Candidates positioned entirely above human head height ($y_2 < py_1 - 25\text{px}$) are rejected as ceiling fixtures or ventilation ducts.
-- **Multi-Frame Temporal Confirmation ($\ge 2$ Consecutive Cycles):** Prevents transient optical noise or rapid gestures from triggering critical alarms.
-- **Incident Debouncing ($10.0\text{s}$ Cooldown):** Prevents repetitive alert flooding for ongoing single events.
+### 4. Weapon Detection (Knife & Pistol)
+- **Dual-Stage Global + Person-ROI Pipeline:** Runs `weapon_yolov8n.pt` on the full frame and zoomed crops around detected people (`+80px` horizontal, `+50px` vertical padding).
+- **Knife Geometry & Tiered Confidence Gating:**
+  - Allows diagonal close-up blades (`600 <= area <= 45,000px²`, `min_dim <= 180px`, `1.30 <= aspect <= 8.5`).
+  - Uses tiered confidence relative to the configurable `weapon_conf` (default `0.30`): overlapping large box `>= 0.48`, overlapping small/medium `>= 0.42`, nearby `>= 0.50–0.55`, standalone `>= 0.62`. Blocks bulky low-confidence cushions/furniture while catching openly held blades.
+- **Pistol Validation:** Compact handgun geometry (`800 <= area <= 11,000px²`, `max_dim <= 120px`, `aspect <= 1.85`).
+- **Temporal Confirmation & Debounce:** Requires `2` consecutive hits on live feeds with a `10s` incident cooldown.
 
-### 5. Fire & Smoke Hazard Detection (Dual-Stage D-Fire YOLOv8 Nano)
-- **Dual-Stage Fire Inference Pipeline:**
-  - **Stage A (Global Frame Scan @ 480px):** Rapid full-field scan detecting macroscopic combustion events (wastebasket fires, curtains, burning furniture, structural fires, and environmental smoke).
-  - **Stage B (High-Resolution Person-ROI Zoom @ 384px):** Dynamically crops a padded bounding region around each detected occupant at native resolution. Enables the neural network to clearly resolve miniature handheld ignition sources (matchsticks, lighters, candles) where downsampling otherwise blurs the flame.
-- **Ultra-Lightweight Neural Architecture:** Fine-tuned D-Fire YOLOv8 Nano model weights (`fire_smoke_yolov8n.pt`, $3.2\text{M}$ parameters, $\sim 6.2\text{ MB}$) running on CPU with minimal latency ($\sim 45\text{ms}$ global pass, $\sim 42\text{ms}$ Person-ROI pass).
-- **Dual-Hazard Classification:** Independently detects and differentiates between active combustion flames (`FIRE`) and atmospheric smoke plumes/haze (`SMOKE`).
-- **Incandescent Combustion Verification (Small Flames vs Orange Fabrics):**
-  - Calibrated confidence gate ($\text{conf} \ge 0.20$) with spatial bounding ($150\text{px}^2 \le \text{area} \le 260,000\text{px}^2$, $\min(w, h) \ge 10\text{px}$).
-  - Evaluates color channel distribution: verifies genuine self-luminous flame incandescence ($\text{mean}(R) \ge 135$ and $\text{mean}(R) - \text{mean}(B) \ge 30$, OR $\ge 15\%$ concentrated fiery flame core pixels with $R > 175, R > B + 35, R > 0.85 \cdot G$, OR $\ge 10\%$ white-hot incandescent core with $R > 215, G > 185, R \ge B$ combined with $\text{mean}(R) \ge 140$ and $\text{mean}(R) - \text{mean}(B) \ge 20$).
-  - Passive orange/red fabrics (t-shirts, blankets, cushions, towels) are strictly rejected ($< 2\%$ core), while small handheld flames ($> 85\%$ core) trigger immediate alerts.
-- **Anti-Head / Anti-Hair False Smoke Suppression:**
-  - Evaluates smoke candidates against detected persons. If a candidate is horizontally aligned with a human torso ($|\Delta cx| < 0.40 \cdot pw$) and rests directly on shoulders or head height without accompanying flame, it is rejected as head/hair misclassification.
-  - Standalone smoke requires $\text{conf} \ge 0.45$ and $\text{area} \ge 1,000\text{px}^2$; smoke accompanying confirmed fire triggers at $\text{conf} \ge 0.40$.
-- **Hazard-Specific Visual Overlays & Warnings:** Displays glowing flame-red bounding boxes for fire and khaki/slate gray boxes for smoke, accompanied by prominent top banner alerts: `CRITICAL: FIRE HAZARD DETECTED` and `WARNING: SMOKE HAZARD DETECTED`.
-- **Dual-Tone Synthesizer Siren:** Dispatches audio alarms via Web Audio API oscillators specifically modulated for combustion emergencies.
-- **Automated Evidence Logging:** Instantaneously records snapshot frames (`cam<id>_fire_<ts>.jpg` / `cam<id>_smoke_<ts>.jpg`) directly into `SecurityIncident` audit logs.
+### 5. Fire & Smoke Hazard Detection
+- **Dual-Stage Pipeline:** Runs `fire_smoke_yolov8n.pt` (global `480px` + Person-ROI zoom `384px` for small flames like matches/lighters).
+- **Dual-Path Combustion Color Verification:** Rejects passive red towels, orange bags, wooden shelves, skin, and pillows unless the crop exhibits:
+  - **Path A (Incandescent Core):** `>= 8%` pixels with `R > 235, G > 210, R >= B`, `p95(G) >= 225`, and `mean(R) - mean(B) >= 20`, **OR**
+  - **Path B (Golden/Yellow-Orange Flame):** `>= 12%` pixels in HSV `H ∈ [10, 38], S >= 110, V >= 215`, `p95(G) >= 200`, `mean(R) >= 165`, and `mean(R) - mean(B) >= 45`.
+- **Anti-Head/Hair Smoke Suppression:** Filters smoke proposals sitting directly atop a human's head/shoulders.
+- **Temporal Confirmation:** Requires `3` consecutive detections on live feeds to eliminate single-frame false alarms.
 
-### 6. Low-Resource Hardware Optimization (Dual-Core CPU Friendly)
-- **Target Baseline Hardware:** Intel Core i3-1005G1 (2 cores, 4 threads @ 1.20GHz), Intel UHD Graphics (128MB VRAM), 12GB RAM.
-- **Strictly Interleaved Auxiliary Scheduling:**
-  - Person Detection runs every tick at $480\text{px}$ ($\sim 35\text{ms}$).
-  - Auxiliary Cycle 0: Weapon Detection ($640\text{px}$) runs only on even ticks when an occupant is present (or every 4th tick when unoccupied).
-  - Auxiliary Cycle 1: Fire & Smoke Detection ($480\text{px}$) runs on odd ticks.
-  - **Single Auxiliary Guarantee:** At most ONE auxiliary model executes on any single frame tick. Total compute time per inference pass stays strictly under $90\text{ms}$, capping dual-core CPU utilization below $35\%$.
-- **State-Preserving Grace Windows:** When an auxiliary model is interleaved, previous confirmed threat detections are preserved for up to $1.2\text{s}$, completely eliminating visual box flickering while yielding 50% CPU savings.
-- **Instantaneous Forensic Uploads:** Media files and uploaded static images immediately run all three models synchronously on ingestion for zero-wait inspection.
+### 6. Automated Evidence Snapshots & 5-Second Pre+Post Video Clips
+- **Snapshots:** Saves annotated `.jpg` evidence frames to `backend/media/evidence/`.
+- **True Pre + Post Incident Video (WebM / VP8):**
+  - Maintains a rolling circular buffer at `~12 FPS` (`~2.5s` before the threat).
+  - On threat trigger, captures the trigger frame and continues recording `~2.5s` during/after the threat, producing a **~5-second clip with the actual threat centered in the video**.
+  - Encoded with OpenCV **`VP80` (`.webm`)** for native HTML5 `<video>` playback in Chrome, Edge, and Firefox, written atomically via `.tmp.webm` → `os.replace()`.
+- **Dual-Mode Evidence Lightbox:** Play looping incident video clips or switch to the HD snapshot, with direct downloads and graceful fallback if a clip is still finalizing.
+- **Clean Evidence Purging:** Deleting individual logs or clearing all logs removes both snapshot images and video clips from disk.
 
-### 7. Real-Time Evidence Snapshotting, Automated 5-Second Video Clips & Audit
-- **Automatic Evidence Snapshots:** Threat states automatically record high-resolution annotated snapshots to `media/evidence/`.
-- **Rolling Circular Video Buffer (5-Second MP4 Video Clips):**
-  - Maintains a continuous in-memory circular buffer of the last 75 rendered frames ($\sim 4\text{--}5\text{s}$ at 15-20 FPS) with complete visual overlays, track trajectories, and HUD telemetry.
-  - Whenever an intrusion breach, suspicious loitering, weapon display, or combustion fire/smoke event occurs, an asynchronous background daemon thread records the rolling buffer directly to an MP4 video clip (`cam<id>_<threat>_<ts>.mp4`) using `cv2.VideoWriter`.
-  - Zero performance impact on visual rendering or real-time MJPEG client streams.
-- **Database-Backed Incidents with Video Attachments:** Logs severity levels (`CRITICAL`, `WARNING`, `INFO`), threat types, camera origins, timestamps, confidence telemetry, snapshot images, and `.mp4` video clips directly into `SecurityIncident` database models.
-- **Dual-Mode Evidence Lightbox Viewer:** Inspect high-resolution snapshot evidence and play back the 5-second evidence video clip in a looping HTML5 player directly from the dashboard or incident logs without page navigation.
-- **CSV Audit Export & History Purging:** One-click CSV audit report generation and log clearing with automatic filesystem evidence cleanup.
-
-### 8. Multi-Camera Scalability & Shared AI Worker
-- **Multi-Stream Support:** Seamlessly handles local webcams, network RTSP streams, IP Webcam streams, and recorded media files.
-- **Shared AI Inference Worker:** Decouples video capture and rendering from neural network execution. A single synchronized worker schedules round-robin inference across active streams, guaranteeing predictable CPU utilization and preventing thread contention.
-- **Low-Latency Streaming:** Drop-stale buffer architecture for network streams ensures zero latency accumulation.
+### 7. Live Dashboards, Analytics & AI Threshold Settings
+- **Operations Dashboard (`/`):** Multi-camera **Grid View** / **Focus View**, live **System Health** (`online/total %`), live **Active Threat** count (including loitering), **Threat Analytics** line chart (`1h` / `24h` / `7d` / `30d`), and **Event Breakdown** donut chart — all powered by live database queries.
+- **Analytics & Intelligence (`/analytics-dashboard`):** 6 responsive KPI cards (`Total Verified`, `Weapons`, `Intrusions`, `Fire & Smoke`, `Loitering`, `Peak Risk Sector`), camera sector filter, 4 Chart.js visualizations, and recent incident stream.
+- **Incident Audit Logs (`/logs-dashboard`):** Filter by camera, inspect snapshot + `CLIP` evidence in lightbox, export to CSV, delete single records, or clear all history.
+- **Media Upload Analysis (`/upload-dashboard`):** Upload recorded videos or static images for immediate offline AI analysis.
+- **AI Thresholds & Recording Settings (`/settings-dashboard`):** Adjust and hot-reload all confidence gates, loitering dwell duration (`2–60s`), and total pre+post clip length (`3–10s`) live without restarting the server (persisted in `SystemSettings`), with 1-click **Reset Defaults**.
 
 ---
 
@@ -111,13 +66,48 @@ Engineered specifically with **CPU-first interleaved scheduling**, allowing the 
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Backend Framework** | Python 3.9+, Django 5.x |
-| **Computer Vision & AI** | OpenCV 5.x (`cv2`), PyTorch, Ultralytics YOLO11n (Person), YOLOv8n (Weapon), YOLOv8n (Fire/Smoke) |
-| **Frontend** | HTML5, Vanilla CSS3 (Glassmorphism), Vanilla ES6 JavaScript, Canvas API |
-| **Audio Synthesizer** | Web Audio API (Multi-frequency Dual-Tone Threat Sirens) |
+| **Backend** | Python 3.10+, Django 5.x |
+| **Computer Vision & AI** | OpenCV (`cv2`), PyTorch, Ultralytics (`yolo11n.pt`, `weapon_yolov8n.pt`, `fire_smoke_yolov8n.pt`) |
+| **Frontend** | HTML5, Vanilla CSS3 (Glassmorphism), Vanilla ES6 JavaScript, Canvas API, Web Audio API |
 | **Data Visualization** | Chart.js 4.x, FontAwesome 6 |
-| **Database** | SQLite (Development) / PostgreSQL compatible |
-| **Streaming Protocol** | Multipart MJPEG over HTTP (`StreamingHttpResponse`) |
+| **Database** | SQLite (`backend/db.sqlite3`, PostgreSQL/MySQL compatible via Django ORM) |
+| **Video Streaming / Clips** | Multipart MJPEG over HTTP, WebM (`VP80`) evidence clips |
+
+---
+
+## Project Structure
+
+```text
+SmartVideoSurveillance/
+├── README.md
+├── backend/
+│   ├── manage.py
+│   ├── requirements.txt
+│   ├── db.sqlite3
+│   ├── yolo11n.pt                 # Person detection model (included)
+│   ├── weapon_yolov8n.pt          # Weapon (knife & pistol) model (included)
+│   ├── fire_smoke_yolov8n.pt      # Optional D-Fire model (place locally if missing)
+│   ├── config/
+│   │   ├── settings.py
+│   │   └── urls.py
+│   ├── media/
+│   │   └── evidence/              # Auto-generated snapshots (.jpg) & clips (.webm)
+│   └── surveillance/
+│       ├── camera_engine.py       # Capture, tracking, YOLO worker, filters, clip writer
+│       ├── models.py              # Camera, SecurityIncident, SystemSettings
+│       ├── views.py               # Page views & JSON APIs
+│       ├── urls.py                # Route definitions
+│       ├── migrations/            # 0001..0006
+│       └── templates/surveillance/
+│           ├── base.html
+│           ├── login.html
+│           ├── dashboard.html
+│           ├── analytics_dashboard.html
+│           ├── logs_dashboard.html
+│           ├── upload_dashboard.html
+│           └── settings_dashboard.html
+└── docs/                          # Project requirements & documentation
+```
 
 ---
 
@@ -128,112 +118,178 @@ flowchart TD
     subgraph Capture & Rendering Layer
         Cam1[Camera 1 Capture Thread] --> Proc1[CameraProcessor 1]
         Cam2[Camera 2 Capture Thread] --> Proc2[CameraProcessor 2]
-        Proc1 --> Render1[Visual Render Loop @ 25 FPS]
-        Proc2 --> Render2[Visual Render Loop @ 25 FPS]
+        Proc1 --> Render1[Render Loop @ ~25 FPS + Pre/Post Buffer]
+        Proc2 --> Render2[Render Loop @ ~25 FPS + Pre/Post Buffer]
     end
 
     subgraph AI Inference Pipeline
-        Proc1 -.-> Worker[SharedInferenceWorker]
+        Proc1 -.-> Worker[SharedInferenceWorker - Round Robin]
         Proc2 -.-> Worker
-        Worker --> YOLOPerson[YOLO11n Person Detection @ 480px]
-        Worker -. Cycle 0 .-> YOLOWeapon[Dual-Stage YOLOv8n Weapon: Global + Person-ROI @ 480px]
-        Worker -. Cycle 1 .-> YOLOFire[Dual-Stage D-Fire YOLOv8n Fire & Smoke: Global + Person-ROI @ 480px/384px]
-        YOLOPerson --> PersonFilter[Adaptive Scale, Anti-Limb & NMS Filter]
-        YOLOWeapon --> WeaponFilter[Physical Handgun/Blade Geometry & Overlap Filter]
+        Worker --> YOLOPerson[YOLO11n Person @ 480px]
+        Worker -. Cycle 0 .-> YOLOWeapon[Dual-Stage YOLOv8n Weapon]
+        Worker -. Cycle 1 .-> YOLOFire[Dual-Stage YOLOv8n Fire/Smoke]
+        YOLOPerson --> PersonFilter[Geometry, Background Preservation & NMS]
+        YOLOWeapon --> WeaponFilter[Tiered Confidence & Geometry Filter]
         YOLOFire --> FireFilter[Combustion Spectrum & Anti-Head Smoke Filter]
-        PersonFilter --> Sync[Sync Results via Lock]
+        PersonFilter --> Sync[Lock Sync + Opt-In MOT Tracker]
         WeaponFilter --> Sync
         FireFilter --> Sync
         Sync -.-> Proc1
         Sync -.-> Proc2
     end
 
-    subgraph Output & Incident Handling
-        Render1 --> Stream[MJPEG Stream /video_feed/]
-        Render1 --> Snap[Evidence Snapshot media/evidence/]
-        Render1 --> DB[(SQLite SecurityIncident)]
-        Stream --> Browser[Client Dashboard Web UI]
+    subgraph Output & Persistence
+        Render1 --> Stream[MJPEG /video_feed/<id>/]
+        Render1 --> Snap[Snapshot .jpg + 5s Pre+Post .webm]
+        Render1 --> DB[(SQLite: SecurityIncident & SystemSettings)]
+        Stream --> Browser[Dashboard Web UI]
         DB --> Browser
     end
 ```
 
 ---
 
-## Installation & Setup
+## Installation & Quick Start
 
-### 1. Clone Repository & Setup Virtual Environment
+### Prerequisites
+- **Python 3.10+** (recommended: Python 3.10 or 3.11)
+- A webcam, uploaded video file, RTSP CCTV camera, or Android phone running **IP Webcam**
+
+### 1. Clone the Repository
 
 ```bash
-# Clone the repository
 git clone https://github.com/Sahil-2005/SmartVideoSurveillance.git
-cd SmartVideoSurveillance
+cd SmartVideoSurveillance/backend
+```
 
-# Navigate to backend
-cd backend
+### 2. Create & Activate a Virtual Environment
 
-# Create virtual environment (Windows)
+**Windows (PowerShell):**
+```powershell
 python -m venv venv
-.\venv\Scripts\activate
+.\venv\Scripts\Activate.ps1
+```
 
-# Create virtual environment (Linux / macOS)
+**Linux / macOS:**
+```bash
 python3 -m venv venv
 source venv/bin/activate
 ```
 
-### 2. Install Dependencies
+### 3. Install Dependencies
 
 ```bash
+pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### 3. Apply Migrations & Verify Setup
+> **Note:** `ultralytics` installs PyTorch and Pillow automatically. For CPU-only machines where you want a smaller PyTorch download, install `torch` from PyTorch's CPU index before running `pip install -r requirements.txt`.
+
+### 4. Verify Model Weights
+
+Check that these files exist in `backend/`:
+- `yolo11n.pt` (required for person detection — auto-downloaded by Ultralytics if absent)
+- `weapon_yolov8n.pt` (required for knife & pistol detection — included in repo)
+- `fire_smoke_yolov8n.pt` *(optional/local)* — if not present in `backend/`, the app runs normally without crashing and logs `[InferenceWorker] Error loading fire/smoke model`; place your D-Fire YOLOv8n weights at `backend/fire_smoke_yolov8n.pt` to enable Fire & Smoke detection.
+
+### 5. Apply Database Migrations & Run Checks
 
 ```bash
 python manage.py migrate
 python manage.py check
 ```
 
-### 4. Launch Development Server
+### 6. Start the Server
 
 ```bash
 python manage.py runserver
 ```
 
-Open your browser and navigate to: `http://127.0.0.1:8000/`
+Open **`http://127.0.0.1:8000/`** in your browser.
 
 ---
 
-## Default Administrative Credentials
+## Default Login Credentials
 
 - **Username:** `admin`
 - **Password:** `admin123`
 
+*(Change these credentials in `backend/surveillance/views.py` before any public deployment.)*
+
 ---
 
-## API Endpoints Reference
+## Usage Guide
 
+### Adding a Camera (Webcam / Android Phone / RTSP)
+1. Click **Camera Management** in the sidebar (or **Add Camera** in Quick Actions).
+2. Switch to **Add Phone / Camera** and choose a preset:
+   - **Laptop Webcam:** stream URL `0`
+   - **Android Phone (IP Webcam):** install *IP Webcam* from Play Store, connect phone & laptop to the same Wi-Fi, tap *Start server*, and enter `http://<phone-ip>:8080/video`
+   - **RTSP CCTV:** `rtsp://user:pass@<ip>:554/stream1`
+3. Use **Probe Link** to test connectivity, toggle desired AI modules (including opt-in **Object Tracking**), and click **Add Camera & Start Stream**.
+
+### Toggling Opt-In Object Tracking
+- Open **Camera Management** in the sidebar and click **`Track: ON` / `Track: OFF`** on any camera.
+
+### Drawing a Custom Restricted Zone
+1. On the **Dashboard**, click **Focus** (or **Zone** on a camera tile).
+2. Click the **Draw Zone** button beneath the feed.
+3. Click and drag a rectangle over the restricted area and release — the zone saves immediately.
+
+### Tuning Detection Sensitivity Live
+1. Open **AI Thresholds** in the sidebar (`/settings-dashboard`).
+2. Adjust sliders for Person, Weapon, Fire, Smoke, Intrusion Confidence, Loitering Seconds, and Clip Length (`3–10s`).
+3. Click **Save & Apply Live** — changes apply immediately without restarting Django.
+
+---
+
+## Web Pages & API Endpoints
+
+### Pages
+| Route | Description |
+| :--- | :--- |
+| `/login/` | Operator login page |
+| `/` | Live CCTV operations dashboard (Grid/Focus feeds, KPIs, live charts) |
+| `/analytics-dashboard` | Full threat analytics (6 KPI cards, 4 charts, sector filter) |
+| `/logs-dashboard` | Incident audit table with Evidence Lightbox, CSV export & purge |
+| `/upload-dashboard` | Upload recorded videos/images for AI analysis |
+| `/settings-dashboard` | Live AI threshold & clip-duration settings |
+
+### Key API Endpoints
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
-| `/video_feed/` | `GET` | MJPEG video stream of the primary active camera. |
-| `/video_feed/<camera_id>/` | `GET` | Direct MJPEG video stream for a specific camera ID. |
-| `/api/stats` | `GET` | Aggregated surveillance telemetry (people, weapons, fire/smoke, active alerts, camera statuses). |
-| `/api/cameras` | `GET` | Lists all configured camera nodes with feature flags and live metrics. |
-| `/api/cameras/add` | `POST` | Registers a new camera node with custom detection flags (`person_detection`, `weapon_detection`, `fire_smoke_detection`). |
-| `/api/cameras/<id>/edit` | `POST` | Updates camera settings, endpoints, or active AI detection models. |
-| `/api/cameras/<id>/toggle` | `POST` | Enables or disables an active camera stream. |
-| `/api/cameras/<id>/set-zone` | `POST` | Updates zone mode (`none`, `preset`, `custom`) and polygon coordinate configuration. |
-| `/upload_source/` | `POST` | Uploads recorded video/image files for dedicated offline AI forensic analysis. |
-| `/clear_upload/` | `POST` | Clears and shuts down uploaded media streams. |
+| `/video_feed` | `GET` | MJPEG stream of the primary active camera |
+| `/video_feed/<camera_id>/` | `GET` | MJPEG stream for a specific camera ID |
+| `/api/stats` | `GET` | Real-time telemetry (people, intruders, weapons, fire/smoke, loitering, cameras) |
+| `/api/analytics?range=7d` | `GET` | Analytics JSON (`range`: `1h`, `24h`, `7d`, `30d`; optional `camera_id`) |
+| `/api/settings` | `GET` / `POST` | Read, update & hot-reload `SystemSettings` (POST `{"action":"reset"}` resets defaults) |
+| `/api/cameras` | `GET` | List all cameras with live stats and toggles |
+| `/api/cameras/add` | `POST` | Add a new camera node |
+| `/api/cameras/<id>/edit` | `POST` | Update camera settings (including `object_tracking`, `loitering_detection`) |
+| `/api/cameras/<id>/toggle` | `POST` | Enable/disable a camera |
+| `/api/cameras/<id>/delete` | `POST` | Stop and delete a camera |
+| `/api/cameras/<id>/set-zone` | `POST` | Set preset or custom restricted zone coordinates |
+| `/api/cameras/<id>/stats` | `GET` | Real-time stats for a single camera |
+| `/api/cameras/test` | `POST` | Probe connectivity of a camera stream URL |
+| `/api/upload` | `POST` | Upload a video or image file for analysis |
+| `/api/clear-upload` | `POST` | Stop and clear uploaded media streams |
+| `/api/delete-incident` | `POST` | Delete an incident record + its `.jpg` and `.webm` files |
+| `/api/clear-all-incidents` | `POST` | Delete all incident records + evidence files |
 
 ---
 
-## Interactive Zone Drawing Guide
+## Troubleshooting
 
-1. Navigate to the **Dashboard** and switch the primary camera tile to **Focus View**.
-2. Click the **✏️ Draw Zone** button beneath the video player.
-3. Click and drag across the video feed to draw your custom restricted perimeter.
-4. Release the mouse button — the coordinates will automatically normalize to native camera resolution and save to the backend.
-5. Any person stepping inside or reaching into the drawn boundary will trigger an **UNAUTHORIZED INTRUSION** alert.
+- **Chart timestamps show UTC instead of local time:**
+  Update `TIME_ZONE` in `backend/config/settings.py` (e.g., `TIME_ZONE = 'Asia/Kolkata'`) and restart the server.
+- **Evidence clip shows "Clip is still finalizing":**
+  Post-incident clips record for ~2.5s after the threat triggers and take a few seconds to encode in the background (`.webm` VP8). Reopen the incident after a few seconds.
+- **Fire/Smoke detection shows no alerts:**
+  Ensure `backend/fire_smoke_yolov8n.pt` exists locally and that the flame passes combustion color checks (passive red towels and orange bags are intentionally rejected).
+- **Webcam doesn't open on Windows:**
+  Close any other app using the camera (Zoom, Teams, Camera app, or a second Django process). Verify `stream_url` is set to `0` (or `1` for an external USB webcam).
+- **Slow frame rate on CPU:**
+  Keep `torch.set_num_threads(2)` in `camera_engine.py`, disable unused AI toggles per camera, and avoid running more than 2–3 simultaneous high-res streams on dual-core CPUs.
 
 ---
 
