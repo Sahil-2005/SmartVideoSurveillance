@@ -13,7 +13,7 @@
                     Incident Audit & Threat Logs
                 </h2>
                 <div style="font-size: 0.8rem; color: var(--text-muted); font-weight: 500; margin-top: 2px;">
-                    Total Verified Incidents: <strong style="color: var(--primary-blue); font-weight: 700;">{{ total_incidents }}</strong> &bull; Cryptographic Evidence Recorded
+                    Total Verified Incidents: <strong id="logs-total-count" style="color: var(--primary-blue); font-weight: 700;">{{ total_incidents }}</strong> &bull; Evidence Snapshots & 5s Clips Recorded
                 </div>
             </div>
         </div>
@@ -146,7 +146,7 @@
                                     <img src="{{ inc.snapshot.url }}" alt="Evidence Snapshot" style="width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.2s;" onmouseover="this.style.transform='scale(1.1)'" onmouseout="this.style.transform='scale(1)'">
                                     {% if inc.video_clip %}
                                         <div style="position: absolute; bottom: 2px; right: 2px; background: rgba(0,0,0,0.75); color: #fff; font-size: 0.62rem; padding: 1px 4px; border-radius: 4px; display: flex; align-items: center; gap: 3px; font-weight: 700;">
-                                            <i class="fa-solid fa-play" style="font-size: 0.55rem; color: #38bdf8;"></i> MP4
+                                            <i class="fa-solid fa-play" style="font-size: 0.55rem; color: #38bdf8;"></i> CLIP
                                         </div>
                                     {% endif %}
                                 </div>
@@ -197,6 +197,11 @@
             if (res.ok) {
                 const row = document.getElementById(`row-${id}`);
                 if (row) row.remove();
+                const countEl = document.getElementById('logs-total-count');
+                if (countEl) {
+                    const current = parseInt(countEl.innerText, 10);
+                    if (!isNaN(current) && current > 0) countEl.innerText = current - 1;
+                }
             }
         } catch (e) {
             console.error(e);

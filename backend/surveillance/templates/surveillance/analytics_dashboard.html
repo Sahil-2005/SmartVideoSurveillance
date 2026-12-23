@@ -41,19 +41,18 @@
         </div>
     </div>
 
-    <!-- 4 Modern Stat Cards (White with Subtle Colored Waves) -->
-    <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.2rem;">
+    <!-- Modern Responsive Stat Cards (All Threat Vectors) -->
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1.1rem;">
         <!-- Card 1: Total Threats -->
         <div class="stat-card blue-card">
             <div class="stat-card-top">
                 <div class="stat-icon-circle blue-circle">
                     <i class="fa-solid fa-database"></i>
                 </div>
-                <div>
+                <div style="flex: 1; min-width: 0; margin-left: 10px;">
                     <div class="stat-number" id="card-total-incidents">{{ total_incidents }}</div>
-                    <div class="stat-label">Total Verified Threats</div>
+                    <div class="stat-label">Total Verified</div>
                 </div>
-                <div class="stat-trend-badge green-badge">All recorded</div>
             </div>
             <svg class="stat-wave" viewBox="0 0 200 45" preserveAspectRatio="none">
                 <path d="M0,25 C50,10 100,38 150,20 C175,12 190,26 200,20 L200,45 L0,45 Z" fill="rgba(37, 99, 235, 0.12)"></path>
@@ -66,11 +65,10 @@
                 <div class="stat-icon-circle red-circle">
                     <i class="fa-solid fa-gun"></i>
                 </div>
-                <div>
+                <div style="flex: 1; min-width: 0; margin-left: 10px;">
                     <div class="stat-number" id="card-weapon-incidents" style="color: var(--accent-red-dark);">{{ weapon_incidents }}</div>
-                    <div class="stat-label">Weapons Detected</div>
+                    <div class="stat-label">Weapons</div>
                 </div>
-                <div class="stat-trend-badge red-badge">Critical</div>
             </div>
             <svg class="stat-wave" viewBox="0 0 200 45" preserveAspectRatio="none">
                 <path d="M0,26 C55,12 95,38 145,24 C175,15 190,28 200,24 L200,45 L0,45 Z" fill="rgba(239, 68, 68, 0.12)"></path>
@@ -78,35 +76,65 @@
         </div>
 
         <!-- Card 3: Zone Intrusions -->
-        <div class="stat-card purple-card">
+        <div class="stat-card amber-card">
             <div class="stat-card-top">
-                <div class="stat-icon-circle purple-circle">
+                <div class="stat-icon-circle amber-circle">
                     <i class="fa-solid fa-triangle-exclamation"></i>
                 </div>
-                <div>
-                    <div class="stat-number" id="card-intrusion-incidents" style="color: var(--accent-purple);">{{ intrusion_incidents }}</div>
-                    <div class="stat-label">Zone Intrusions</div>
+                <div style="flex: 1; min-width: 0; margin-left: 10px;">
+                    <div class="stat-number" id="card-intrusion-incidents" style="color: #d97706;">{{ intrusion_incidents }}</div>
+                    <div class="stat-label">Intrusions</div>
                 </div>
-                <div class="stat-trend-badge green-badge">Boundary breaches</div>
             </div>
             <svg class="stat-wave" viewBox="0 0 200 45" preserveAspectRatio="none">
-                <path d="M0,28 C45,15 95,36 145,22 C175,14 190,28 200,22 L200,45 L0,45 Z" fill="rgba(139, 92, 246, 0.12)"></path>
+                <path d="M0,28 C45,15 95,36 145,22 C175,14 190,28 200,22 L200,45 L0,45 Z" fill="rgba(245, 158, 11, 0.14)"></path>
             </svg>
         </div>
 
-        <!-- Card 4: Highest Risk Sector -->
+        <!-- Card 4: Fire & Smoke Hazards -->
+        <div class="stat-card orange-card">
+            <div class="stat-card-top">
+                <div class="stat-icon-circle orange-circle">
+                    <i class="fa-solid fa-fire-flame-curved"></i>
+                </div>
+                <div style="flex: 1; min-width: 0; margin-left: 10px;">
+                    <div class="stat-number" id="card-hazard-incidents" style="color: #ea580c;">{{ hazard_incidents|default:0 }}</div>
+                    <div class="stat-label">Fire & Smoke</div>
+                </div>
+            </div>
+            <svg class="stat-wave" viewBox="0 0 200 45" preserveAspectRatio="none">
+                <path d="M0,24 C50,12 100,34 150,22 C175,14 190,26 200,20 L200,45 L0,45 Z" fill="rgba(234, 88, 12, 0.12)"></path>
+            </svg>
+        </div>
+
+        <!-- Card 5: Loitering Events -->
+        <div class="stat-card purple-card">
+            <div class="stat-card-top">
+                <div class="stat-icon-circle purple-circle">
+                    <i class="fa-solid fa-clock-rotate-left"></i>
+                </div>
+                <div style="flex: 1; min-width: 0; margin-left: 10px;">
+                    <div class="stat-number" id="card-loitering-incidents" style="color: var(--accent-purple);">{{ loitering_incidents|default:0 }}</div>
+                    <div class="stat-label">Loitering</div>
+                </div>
+            </div>
+            <svg class="stat-wave" viewBox="0 0 200 45" preserveAspectRatio="none">
+                <path d="M0,27 C45,15 95,35 145,23 C175,15 190,28 200,22 L200,45 L0,45 Z" fill="rgba(139, 92, 246, 0.12)"></path>
+            </svg>
+        </div>
+
+        <!-- Card 6: Highest Risk Sector -->
         <div class="stat-card green-card">
             <div class="stat-card-top">
                 <div class="stat-icon-circle green-circle">
                     <i class="fa-solid fa-crosshairs"></i>
                 </div>
-                <div>
-                    <div class="stat-number" id="card-top-sector" style="font-size: 1.15rem; color: var(--accent-green-dark); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                <div style="flex: 1; min-width: 0; margin-left: 10px;">
+                    <div class="stat-number" id="card-top-sector" style="font-size: 1.02rem; color: var(--accent-green-dark); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="{{ top_sector }}">
                         {{ top_sector|truncatechars:18 }}
                     </div>
-                    <div class="stat-label">Highest Threat Sector</div>
+                    <div class="stat-label">Peak Risk Sector</div>
                 </div>
-                <div class="stat-trend-badge green-badge">Peak Sector</div>
             </div>
             <svg class="stat-wave" viewBox="0 0 200 45" preserveAspectRatio="none">
                 <path d="M0,25 C50,14 100,36 150,22 C175,14 190,26 200,22 L200,45 L0,45 Z" fill="rgba(16, 185, 129, 0.12)"></path>
@@ -206,9 +234,9 @@
                                 {{ inc.intruder_count|default:1 }}
                             </td>
                             <td style="padding: 10px 14px; text-align: right;">
-                                {% if inc.snapshot %}
-                                    <button type="button" class="btn btn-outline" onclick="openEvidenceLightbox('{{ inc.snapshot.url }}', 'Incident #SEC-{{ inc.id|stringformat:'04d' }}', '{{ inc.timestamp|date:'Y-m-d H:i:s' }}', '{{ inc.threat_type }}', '{% if inc.video_clip %}{{ inc.video_clip.url }}{% endif %}')" style="padding: 4px 10px; font-size: 0.75rem;">
-                                        <i class="fa-solid fa-image"></i> View {% if inc.video_clip %}& Clip{% else %}Frame{% endif %}
+                                {% if inc.snapshot or inc.video_clip %}
+                                    <button type="button" class="btn btn-outline" onclick="openEvidenceLightbox('{{ inc.snapshot.url|default:'' }}', 'Incident #SEC-{{ inc.id|stringformat:'04d' }}', '{{ inc.timestamp|date:'Y-m-d H:i:s' }}', '{{ inc.threat_type }}', '{% if inc.video_clip %}{{ inc.video_clip.url }}{% endif %}')" style="padding: 4px 10px; font-size: 0.75rem;">
+                                        <i class="fa-solid {% if inc.video_clip %}fa-film{% else %}fa-image{% endif %}"></i> View {% if inc.video_clip %}& Clip{% else %}Frame{% endif %}
                                     </button>
                                 {% else %}
                                     <span style="color: var(--text-light); font-size: 0.75rem;">None</span>
@@ -259,6 +287,8 @@
         font-size: 1.25rem;
     }
     .blue-circle { background: #eff6ff; color: var(--primary-blue); }
+    .amber-circle { background: #fffbeb; color: #d97706; }
+    .orange-circle { background: #fff7ed; color: #ea580c; }
     .purple-circle { background: #f5f3ff; color: var(--accent-purple); }
     .red-circle { background: #fef2f2; color: var(--accent-red); }
     .green-circle { background: #ecfdf5; color: var(--accent-green); }
@@ -323,10 +353,19 @@
             const totalEl = document.getElementById('card-total-incidents');
             const weaponEl = document.getElementById('card-weapon-incidents');
             const intrusionEl = document.getElementById('card-intrusion-incidents');
+            const hazardEl = document.getElementById('card-hazard-incidents');
+            const loiterEl = document.getElementById('card-loitering-incidents');
+            const sectorEl = document.getElementById('card-top-sector');
 
             if (totalEl) totalEl.innerText = data.total;
             if (weaponEl && data.weapons !== undefined) weaponEl.innerText = data.weapons;
             if (intrusionEl && data.intrusions !== undefined) intrusionEl.innerText = data.intrusions;
+            if (hazardEl && data.hazards !== undefined) hazardEl.innerText = data.hazards;
+            if (loiterEl && data.loitering !== undefined) loiterEl.innerText = data.loitering;
+            if (sectorEl && data.top_sector) {
+                sectorEl.title = data.top_sector;
+                sectorEl.innerText = data.top_sector.length > 18 ? data.top_sector.slice(0, 17) + '…' : data.top_sector;
+            }
 
             Chart.defaults.color = '#64748b';
             Chart.defaults.font.family = "'Plus Jakarta Sans', sans-serif";
@@ -391,7 +430,7 @@
                 const hasData = (data.breakdown.data.reduce((a, b) => a + b, 0)) > 0;
                 const chartData = hasData ? data.breakdown.data : [1];
                 const chartLabels = hasData ? data.breakdown.labels : ['Perimeter Clear'];
-                const chartColors = hasData ? ['#ef4444', '#dc2626', '#ea580c', '#d97706', '#1d6ff2'] : ['#e2e8f0'];
+                const chartColors = hasData ? ['#f59e0b', '#dc2626', '#ea580c', '#8b5cf6', '#1d6ff2'] : ['#e2e8f0'];
 
                 if (aBreakdownChart) {
                     aBreakdownChart.data.labels = chartLabels;

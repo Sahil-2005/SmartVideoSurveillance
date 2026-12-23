@@ -87,6 +87,11 @@ def analytics_dashboard(request):
     total_incidents = incidents.count()
     weapon_incidents = incidents.filter(threat_type__icontains='WEAPON').count()
     intrusion_incidents = incidents.filter(threat_type__icontains='INTRUSION').count()
+    hazard_incidents = (
+        incidents.filter(threat_type__icontains='FIRE').count()
+        + incidents.filter(threat_type__icontains='SMOKE').count()
+    )
+    loitering_incidents = incidents.filter(threat_type__icontains='LOITER').count()
 
     top_cam_entry = (
         incidents.filter(camera__isnull=False)
@@ -105,6 +110,8 @@ def analytics_dashboard(request):
         'total_incidents': total_incidents,
         'weapon_incidents': weapon_incidents,
         'intrusion_incidents': intrusion_incidents,
+        'hazard_incidents': hazard_incidents,
+        'loitering_incidents': loitering_incidents,
         'top_sector': top_sector,
         'recent_incidents': recent_incidents,
     })
@@ -175,8 +182,8 @@ def get_stats(request):
 @auth_required
 def get_analytics(request):
     camera_id = request.GET.get('camera_id')
-    now = timezone.now()
-    seven_days_ago = now - timedelta(days=6)
+    time_range = request.GET.get('range', '7d')
+    now_local = timezone.localtime(timezone.now())
 
     all_incidents = SecurityIncident.objects.all()
     if camera_id and camera_id.isdigit():
@@ -191,24 +198,73 @@ def get_analytics(request):
     hazard_count = fire_count + smoke_count
     other_count = max(0, total_count - weapon_count - intrusion_count - hazard_count - loiter_count)
 
-    daily_labels = []
-    daily_values = []
-    for i in range(7):
-        day_date = (seven_days_ago + timedelta(days=i)).date()
-        daily_labels.append(day_date.strftime('%b %d'))
-        day_count = all_incidents.filter(timestamp__date=day_date).count()
-        daily_values.append(day_count)
+    top_cam_entry = (
+        all_incidents.filter(camera__isnull=False)
+        .values('camera__name')
+        .annotate(cnt=Count('id'))
+        .order_by('-cnt')
+        .first()
+    )
+    top_sector = top_cam_entry['camera__name'] if top_cam_entry else 'All Sectors Secure'
+
+    # Materialize localized timestamps once for accurate local-timezone bucketing
+    inc_records = [
+        (timezone.localtime(inc.timestamp), inc.severity)
+        for inc in all_incidents.only('timestamp', 'severity')
+    ]
+
+    # Build range-aware timeline buckets (supports dashboard 1h / 24h / 7d / 30d tabs)
+    trend_labels = []
+    trend_data = []
+    trend_critical = []
+
+    if time_range == '1h':
+        # Six 10-minute buckets covering the last hour
+        for i in range(5, -1, -1):
+            b_end = now_local - timedelta(minutes=i * 10)
+            b_start = b_end - timedelta(minutes=10)
+            trend_labels.append(b_end.strftime('%H:%M'))
+            in_bucket = [sev for ts, sev in inc_records if b_start <= ts <= b_end]
+            trend_data.append(len(in_bucket))
+            trend_critical.append(sum(1 for sev in in_bucket if sev == 'CRITICAL'))
+    elif time_range == '24h':
+        # Six 4-hour buckets covering the last 24 hours
+        for i in range(5, -1, -1):
+            b_end = now_local - timedelta(hours=i * 4)
+            b_start = b_end - timedelta(hours=4)
+            trend_labels.append(b_end.strftime('%H:00'))
+            in_bucket = [sev for ts, sev in inc_records if b_start <= ts <= b_end]
+            trend_data.append(len(in_bucket))
+            trend_critical.append(sum(1 for sev in in_bucket if sev == 'CRITICAL'))
+    elif time_range == '30d':
+        # Six 5-day buckets covering the last 30 days
+        today = now_local.date()
+        for i in range(5, -1, -1):
+            d_end = today - timedelta(days=i * 5)
+            d_start = d_end - timedelta(days=4)
+            trend_labels.append(d_end.strftime('%b %d'))
+            in_bucket = [sev for ts, sev in inc_records if d_start <= ts.date() <= d_end]
+            trend_data.append(len(in_bucket))
+            trend_critical.append(sum(1 for sev in in_bucket if sev == 'CRITICAL'))
+    else:
+        # Default 7d: one bucket per calendar day (local timezone)
+        today = now_local.date()
+        for i in range(6, -1, -1):
+            day_date = today - timedelta(days=i)
+            trend_labels.append(day_date.strftime('%b %d'))
+            in_bucket = [sev for ts, sev in inc_records if ts.date() == day_date]
+            trend_data.append(len(in_bucket))
+            trend_critical.append(sum(1 for sev in in_bucket if sev == 'CRITICAL'))
 
     hourly_labels = ["00-04h", "04-08h", "08-12h", "12-16h", "16-20h", "20-24h"]
     hourly_values = [0] * 6
-    for inc in all_incidents:
-        h = inc.timestamp.hour
-        window_idx = min(5, h // 4)
+    for ts, _ in inc_records:
+        window_idx = min(5, ts.hour // 4)
         hourly_values[window_idx] += 1
 
     cam_labels = []
     cam_values = []
-    for c in Camera.objects.exclude(camera_type='upload'):
+    for c in Camera.objects.exclude(camera_type='upload').order_by('id'):
         cnt = all_incidents.filter(camera=c).count()
         cam_labels.append(c.name)
         cam_values.append(cnt)
@@ -219,13 +275,16 @@ def get_analytics(request):
         'intrusions': intrusion_count,
         'hazards': hazard_count,
         'loitering': loiter_count,
+        'top_sector': top_sector,
+        'range': time_range,
         'breakdown': {
-            'labels': ['Intrusions', 'Weapons', 'Hazards', 'Loitering', 'Other'],
+            'labels': ['Intrusions', 'Weapons', 'Fire & Smoke', 'Loitering', 'Other'],
             'data': [intrusion_count, weapon_count, hazard_count, loiter_count, other_count]
         },
         'trend': {
-            'labels': daily_labels,
-            'data': daily_values
+            'labels': trend_labels,
+            'data': trend_data,
+            'critical': trend_critical
         },
         'hourly': {
             'labels': hourly_labels,
@@ -616,12 +675,13 @@ def delete_incident(request):
             
         try:
             incident = SecurityIncident.objects.get(id=incident_id)
-            if incident.snapshot:
-                try:
-                    if os.path.exists(incident.snapshot.path):
-                        os.remove(incident.snapshot.path)
-                except Exception as e:
-                    print("Error removing snapshot file:", e)
+            for field in (incident.snapshot, incident.video_clip):
+                if field:
+                    try:
+                        if os.path.exists(field.path):
+                            os.remove(field.path)
+                    except Exception as e:
+                        print("Error removing evidence file:", e)
             incident.delete()
             return JsonResponse({'status': 'success'})
         except SecurityIncident.DoesNotExist:
@@ -634,12 +694,13 @@ def clear_all_incidents(request):
         try:
             incidents = SecurityIncident.objects.all()
             for incident in incidents:
-                if incident.snapshot:
-                    try:
-                        if os.path.exists(incident.snapshot.path):
-                            os.remove(incident.snapshot.path)
-                    except Exception:
-                        pass
+                for field in (incident.snapshot, incident.video_clip):
+                    if field:
+                        try:
+                            if os.path.exists(field.path):
+                                os.remove(field.path)
+                        except Exception:
+                            pass
             incidents.delete()
             return JsonResponse({'status': 'success'})
         except Exception as e:

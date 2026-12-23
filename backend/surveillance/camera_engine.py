@@ -912,32 +912,69 @@ class SharedInferenceWorker:
             target_proc.receive_inference_results(detected_persons, detected_weapons, detected_fire_smoke, frame_idx)
 
 
-def save_evidence_clip_async(frame_buffer, output_path, fps=15.0):
+def save_evidence_clip_async(frame_buffer, output_path, fps=12.0):
     """
-    Writes rolling circular frame buffer to an MP4 video clip in a background thread.
-    Captures approximately 5 seconds of pre- and post-incident visual context without blocking rendering.
+    Writes pre- and post-incident frames to a browser-playable WebM (VP80) video clip
+    in a background thread using an atomic temp-file rename so browsers never read a
+    half-written file. Accepts either raw frames or (timestamp, frame) tuples.
     """
     try:
-        frames_snapshot = list(frame_buffer)
+        items_snapshot = list(frame_buffer)
     except Exception:
-        frames_snapshot = []
+        items_snapshot = []
 
-    def _write(frames):
+    def _write(items):
+        tmp_path = f"{output_path}.tmp.webm"
+        out = None
         try:
-            if not frames:
+            if not items:
                 return
+            # Extract frames and calculate true playback FPS if timestamps are present
+            if isinstance(items[0], tuple) and len(items[0]) == 2:
+                timestamps = [t for t, _ in items]
+                frames = [f for _, f in items]
+                duration = timestamps[-1] - timestamps[0]
+                if len(frames) >= 2 and duration > 0.2:
+                    calc_fps = (len(frames) - 1) / duration
+                    use_fps = max(8.0, min(20.0, calc_fps))
+                else:
+                    use_fps = fps
+            else:
+                frames = items
+                use_fps = fps
+
             h, w = frames[0].shape[:2]
             fourcc = cv2.VideoWriter_fourcc(*'VP80')
-            out = cv2.VideoWriter(output_path, fourcc, fps, (w, h))
+            out = cv2.VideoWriter(tmp_path, fourcc, use_fps, (w, h))
+            if not out.isOpened():
+                print(f"[EvidenceClip] Failed to open VideoWriter for {tmp_path}")
+                return
             for f in frames:
                 out.write(f)
             out.release()
-            print(f"[EvidenceClip] Successfully saved {len(frames)} frames to {output_path}")
+            out = None
+
+            if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
+                os.replace(tmp_path, output_path)
+                size_kb = os.path.getsize(output_path) / 1024.0
+                print(f"[EvidenceClip] Saved {len(frames)} frames @ {use_fps:.1f} FPS ({size_kb:.0f} KB) -> {output_path}")
+            else:
+                print(f"[EvidenceClip] Temp clip empty for {output_path}")
         except Exception as e:
             print(f"[EvidenceClip] Error saving video clip {output_path}: {e}")
+            if out is not None:
+                try:
+                    out.release()
+                except Exception:
+                    pass
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
 
-    if frames_snapshot:
-        threading.Thread(target=_write, args=(frames_snapshot,), name="EvidenceClipWriter", daemon=True).start()
+    if items_snapshot:
+        threading.Thread(target=_write, args=(items_snapshot,), name="EvidenceClipWriter", daemon=True).start()
 
 
 class CameraProcessor:
@@ -997,8 +1034,12 @@ class CameraProcessor:
         self.loitering_threshold = 8.0  # seconds threshold
         self.last_loitering_incident_time = 0
 
-        # Circular rolling frame buffer (5-second buffer @ 15-20 FPS for automated MP4 evidence capture)
-        self.circular_frame_buffer = collections.deque(maxlen=75)
+        # Rolling pre-incident buffer (~2.5s @ 12 FPS) + post-incident clip jobs (~2.5s after trigger)
+        # Combined clip = ~5 seconds with the actual threat centered in the video!
+        self.clip_sample_interval = 1.0 / 12.0
+        self.last_buffer_sample_time = 0.0
+        self.circular_frame_buffer = collections.deque(maxlen=30)
+        self.pending_clips = []  # active post-incident capture jobs
 
         # Intrusion temporal confirmation & incident debounce
         self.intruder_threat_counter = 0
@@ -1081,6 +1122,28 @@ class CameraProcessor:
         if url.isdigit():
             return int(url)
         return url
+
+    def _queue_evidence_clip(self, clip_path, trigger_frame, trigger_ts, target_post=30, max_duration=3.5):
+        """
+        Queues a true pre + post incident ~5-second WebM evidence clip.
+        Snapshots ~2.5s of pre-incident frames immediately and continues recording
+        ~2.5s of live threat/post-incident frames before encoding atomically.
+        """
+        pre_frames = list(self.circular_frame_buffer)
+        post_start = [(trigger_ts, trigger_frame.copy())]
+
+        if self.is_static_image:
+            save_evidence_clip_async(pre_frames + post_start, clip_path)
+            return
+
+        self.pending_clips.append({
+            'path': clip_path,
+            'pre_frames': pre_frames,
+            'post_frames': post_start,
+            'target_post': target_post,
+            'trigger_ts': trigger_ts,
+            'max_duration': max_duration,
+        })
 
     def _create_standby_frame(self, message="NO SIGNAL"):
         """Generate high-tech dark standby frame for offline/reconnecting states."""
@@ -1516,7 +1579,7 @@ class CameraProcessor:
                 cv2.line(display_frame, (x1, y2), (x1 + c_len, y2), box_color, 3, cv2.LINE_AA)
                 cv2.line(display_frame, (x1, y2), (x1, y2 - c_len), box_color, 3, cv2.LINE_AA)
                 cv2.line(display_frame, (x2, y2), (x2 - c_len, y2), box_color, 3, cv2.LINE_AA)
-                cv2.line(display_frame, (x2, y2), (x2 - c_len, y2), box_color, 3, cv2.LINE_AA)
+                cv2.line(display_frame, (x2, y2), (x2, y2 - c_len), box_color, 3, cv2.LINE_AA)
 
                 (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
                 cv2.rectangle(display_frame, (x1, max(15, y1 - 20)), (x1 + tw + 8, max(15, y1)), box_color, -1)
@@ -1579,7 +1642,7 @@ class CameraProcessor:
 
                         clip_name = f"cam{self.camera_id}_fire_{ts}.webm"
                         clip_path = os.path.join(evidence_dir, clip_name)
-                        save_evidence_clip_async(self.circular_frame_buffer, clip_path)
+                        self._queue_evidence_clip(clip_path, display_frame, now)
 
                         cam_obj = Camera.objects.filter(id=self.camera_id).first()
                         SecurityIncident.objects.create(
@@ -1614,7 +1677,7 @@ class CameraProcessor:
 
                         clip_name = f"cam{self.camera_id}_smoke_{ts}.webm"
                         clip_path = os.path.join(evidence_dir, clip_name)
-                        save_evidence_clip_async(self.circular_frame_buffer, clip_path)
+                        self._queue_evidence_clip(clip_path, display_frame, now)
 
                         cam_obj = Camera.objects.filter(id=self.camera_id).first()
                         SecurityIncident.objects.create(
@@ -1654,7 +1717,7 @@ class CameraProcessor:
 
                         clip_name = f"cam{self.camera_id}_weapon_{ts}.webm"
                         clip_path = os.path.join(evidence_dir, clip_name)
-                        save_evidence_clip_async(self.circular_frame_buffer, clip_path)
+                        self._queue_evidence_clip(clip_path, display_frame, now)
 
                         cam_obj = Camera.objects.filter(id=self.camera_id).first()
                         SecurityIncident.objects.create(
@@ -1695,7 +1758,7 @@ class CameraProcessor:
 
                             clip_name = f"cam{self.camera_id}_loiter_{tid}_{ts}.webm"
                             clip_path = os.path.join(evidence_dir, clip_name)
-                            save_evidence_clip_async(self.circular_frame_buffer, clip_path)
+                            self._queue_evidence_clip(clip_path, display_frame, now)
 
                             dwell_s = int(timer_data['dwell_time'])
                             cam_obj = Camera.objects.filter(id=self.camera_id).first()
@@ -1732,7 +1795,7 @@ class CameraProcessor:
 
                         clip_name = f"cam{self.camera_id}_intrusion_{ts}.webm"
                         clip_path = os.path.join(evidence_dir, clip_name)
-                        save_evidence_clip_async(self.circular_frame_buffer, clip_path)
+                        self._queue_evidence_clip(clip_path, display_frame, now)
 
                         cam_obj = Camera.objects.filter(id=self.camera_id).first()
                         intruder_tags = [f"#{p.get('track_id', 1)}" for p in detected_persons_with_zone if p['is_intruder']]
@@ -1758,8 +1821,26 @@ class CameraProcessor:
             hud_text = f"CAM {self.camera_id}: {self.name}  |  PEOPLE: {person_count}  |  INTRUDERS: {intruder_count}  |  LOITERING: {loitering_count}  |  WEAPONS: {weapon_count}  |  HAZARDS: {fire_smoke_count}"
             cv2.putText(display_frame, hud_text, (10, 473), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (148, 163, 184), 1, cv2.LINE_AA)
 
-            # Append final annotated frame to rolling circular buffer for automated incident MP4 evidence
-            self.circular_frame_buffer.append(display_frame.copy())
+            # Sample annotated frames at ~12 FPS into rolling pre-buffer and active post-incident clip jobs
+            if (now - self.last_buffer_sample_time) >= self.clip_sample_interval:
+                self.last_buffer_sample_time = now
+                sampled_frame = display_frame.copy()
+                self.circular_frame_buffer.append((now, sampled_frame))
+                if self.pending_clips:
+                    for job in self.pending_clips:
+                        job['post_frames'].append((now, sampled_frame))
+
+            # Finalize & encode any completed pre + post incident clips (~5s total with threat centered)
+            if self.pending_clips:
+                remaining_jobs = []
+                for job in self.pending_clips:
+                    elapsed = now - job['trigger_ts']
+                    if len(job['post_frames']) >= job['target_post'] or elapsed >= job['max_duration']:
+                        combined = job['pre_frames'] + job['post_frames']
+                        save_evidence_clip_async(combined, job['path'])
+                    else:
+                        remaining_jobs.append(job)
+                self.pending_clips = remaining_jobs
 
             # Update public state
             with self.lock:

@@ -1274,6 +1274,10 @@
             if (dlBtn) dlBtn.href = url || '';
 
             if (videoUrl && video) {
+                video.onerror = function() {
+                    if (metaEl) metaEl.innerText = `Timestamp: ${time || 'Recorded'} | Clip is still finalizing — showing HD snapshot (reopen in a few seconds for video).`;
+                    switchLightboxTab('img');
+                };
                 video.src = videoUrl;
                 if (dlVideoBtn) {
                     dlVideoBtn.href = videoUrl;
