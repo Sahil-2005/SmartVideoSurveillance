@@ -28,6 +28,29 @@ except Exception as e:
 
 from ultralytics import YOLO
 
+# Thread-safe live runtime thresholds (synced from SystemSettings DB model)
+_THRESHOLDS_LOCK = threading.Lock()
+RUNTIME_THRESHOLDS = {
+    'person_conf': 0.45,
+    'weapon_conf': 0.30,
+    'fire_conf': 0.35,
+    'smoke_conf': 0.45,
+    'intrusion_conf': 0.52,
+    'loitering_seconds': 8.0,
+    'clip_duration': 5,
+}
+
+def get_runtime_thresholds():
+    with _THRESHOLDS_LOCK:
+        return dict(RUNTIME_THRESHOLDS)
+
+def update_runtime_thresholds(data):
+    with _THRESHOLDS_LOCK:
+        for k in RUNTIME_THRESHOLDS:
+            if k in data and data[k] is not None:
+                RUNTIME_THRESHOLDS[k] = data[k]
+        return dict(RUNTIME_THRESHOLDS)
+
 # Standard Zone Presets on 640x480 frame
 ZONE_PRESETS = {
     'right': np.array([[320, 0], [640, 0], [640, 480], [320, 480]], np.int32),
@@ -299,6 +322,8 @@ def filter_and_suppress_weapons(raw_weapons, detected_persons=None):
             continue
 
         is_knife = ('KNIFE' in name)
+        w_base = float(get_runtime_thresholds().get('weapon_conf', 0.30))
+        w_delta = w_base - 0.30  # preserves verified defaults when weapon_conf == 0.30
 
         if not is_knife:
             # PISTOL / GUN validation: compact firearm geometry
@@ -308,7 +333,7 @@ def filter_and_suppress_weapons(raw_weapons, detected_persons=None):
                 continue
             if aspect > 1.85:
                 continue
-            min_conf = 0.40 if near_person else 0.65
+            min_conf = max(0.15, min(0.92, (0.40 if near_person else 0.65) + w_delta))
             if conf < min_conf:
                 continue
         else:
@@ -322,11 +347,12 @@ def filter_and_suppress_weapons(raw_weapons, detected_persons=None):
             if aspect < 1.30 or aspect > 8.5:
                 continue
             if near_person and body_overlap:
-                min_conf = 0.48 if area >= 12000 else 0.42
+                base_k = 0.48 if area >= 12000 else 0.42
             elif near_person:
-                min_conf = 0.55 if area >= 12000 else 0.50
+                base_k = 0.55 if area >= 12000 else 0.50
             else:
-                min_conf = 0.62
+                base_k = 0.62
+            min_conf = max(0.15, min(0.92, base_k + w_delta))
             if conf < min_conf:
                 continue
 
@@ -453,6 +479,9 @@ def filter_and_suppress_fire_smoke(raw_candidates, detected_persons=None, frame=
     valid_fire = []
     raw_smoke = []
     h_f, w_f = (frame.shape[:2]) if frame is not None else (480, 640)
+    rt = get_runtime_thresholds()
+    fire_min_conf = float(rt.get('fire_conf', 0.35))
+    smoke_min_conf = float(rt.get('smoke_conf', 0.45))
 
     for c in raw_candidates:
         x1, y1, x2, y2 = c['coords']
@@ -464,7 +493,7 @@ def filter_and_suppress_fire_smoke(raw_candidates, detected_persons=None, frame=
         if w < 10 or h < 10 or area < 150 or area > 260000:
             continue
         if 'FIRE' in name:
-            if conf < 0.35:
+            if conf < fire_min_conf:
                 continue
             if frame is not None:
                 crop = frame[max(0, y1):min(h_f, y2), max(0, x1):min(w_f, x2)]
@@ -484,7 +513,7 @@ def filter_and_suppress_fire_smoke(raw_candidates, detected_persons=None, frame=
         area = w * h
         if area < 1000:
             continue
-        min_conf = 0.40 if has_fire else 0.45
+        min_conf = max(0.20, smoke_min_conf - 0.05) if has_fire else smoke_min_conf
         if conf < min_conf:
             continue
         if is_human_head_false_smoke(c['coords'], detected_persons):
@@ -776,9 +805,14 @@ class SharedInferenceWorker:
             detected_fire_smoke = None
 
             # 1. Person Detection (classes=[0] for person) with Complete Person Filtering & NMS
+            rt = get_runtime_thresholds()
+            p_conf_thresh = float(rt.get('person_conf', 0.45))
+            w_conf_raw = max(0.12, float(rt.get('weapon_conf', 0.30)))
+            fs_conf_raw = max(0.12, min(float(rt.get('fire_conf', 0.35)), float(rt.get('smoke_conf', 0.45)), 0.35))
+
             if self.person_model and target_proc.person_detection_enabled:
                 try:
-                    p_results = self.person_model(frame, classes=[0], conf=0.45, imgsz=480, verbose=False)
+                    p_results = self.person_model(frame, classes=[0], conf=p_conf_thresh, imgsz=480, verbose=False)
                     raw_candidates = []
                     for r in p_results:
                         for box in r.boxes:
@@ -814,7 +848,7 @@ class SharedInferenceWorker:
                 try:
                     raw_weapons = []
                     # Stage A: Global Frame Inference (imgsz=480, classes=[0, 3] for Gun & Knife)
-                    w_results = self.weapon_model(frame, conf=0.30, classes=[0, 3], imgsz=480, verbose=False)
+                    w_results = self.weapon_model(frame, conf=w_conf_raw, classes=[0, 3], imgsz=480, verbose=False)
                     for r in w_results:
                         for box in r.boxes:
                             wx1, wy1, wx2, wy2 = map(int, box.xyxy[0])
@@ -841,7 +875,7 @@ class SharedInferenceWorker:
                             cy2 = min(h_f, py2 + pad_y)
                             crop = frame[cy1:cy2, cx1:cx2]
                             if crop.shape[0] >= 32 and crop.shape[1] >= 32:
-                                roi_res = self.weapon_model(crop, conf=0.30, classes=[0, 3], imgsz=480, verbose=False)
+                                roi_res = self.weapon_model(crop, conf=w_conf_raw, classes=[0, 3], imgsz=480, verbose=False)
                                 for r in roi_res:
                                     for box in r.boxes:
                                         bx1, by1, bx2, by2 = map(int, box.xyxy[0])
@@ -865,7 +899,7 @@ class SharedInferenceWorker:
                     raw_fs = []
 
                     # Stage A: Global Frame Scan (Macroscopic & Environmental Fire/Smoke)
-                    fs_results = self.fire_smoke_model(frame, conf=0.30, imgsz=480, verbose=False)
+                    fs_results = self.fire_smoke_model(frame, conf=fs_conf_raw, imgsz=480, verbose=False)
                     for r in fs_results:
                         for box in r.boxes:
                             fx1, fy1, fx2, fy2 = map(int, box.xyxy[0])
@@ -890,7 +924,7 @@ class SharedInferenceWorker:
                             cy2 = min(h_f, py2 + 40)
                             p_crop = frame[cy1:cy2, cx1:cx2]
                             if p_crop.shape[0] >= 60 and p_crop.shape[1] >= 60:
-                                crop_res = self.fire_smoke_model(p_crop, conf=0.30, imgsz=384, verbose=False)
+                                crop_res = self.fire_smoke_model(p_crop, conf=fs_conf_raw, imgsz=384, verbose=False)
                                 for r in crop_res:
                                     for box in r.boxes:
                                         bx1, by1, bx2, by2 = map(int, box.xyxy[0])
@@ -1029,16 +1063,19 @@ class CameraProcessor:
         # Multi-Object Tracker (MOT) for persistent occupant identities & trajectories
         self.tracker = PersonTracker()
 
-        # Suspicious activity & loitering dwell time tracking
+        # Suspicious activity & loitering dwell time tracking (synced with SystemSettings)
+        rt_init = get_runtime_thresholds()
         self.track_zone_timers = {}  # track_id -> {'enter_time': float, 'last_seen': float, 'logged': bool}
-        self.loitering_threshold = 8.0  # seconds threshold
+        self.loitering_threshold = float(rt_init.get('loitering_seconds', 8.0))
         self.last_loitering_incident_time = 0
 
-        # Rolling pre-incident buffer (~2.5s @ 12 FPS) + post-incident clip jobs (~2.5s after trigger)
-        # Combined clip = ~5 seconds with the actual threat centered in the video!
+        # Rolling pre-incident buffer + post-incident clip jobs (split 50/50 around trigger @ 12 FPS)
         self.clip_sample_interval = 1.0 / 12.0
         self.last_buffer_sample_time = 0.0
-        self.circular_frame_buffer = collections.deque(maxlen=30)
+        self.clip_duration = int(rt_init.get('clip_duration', 5))
+        half_frames = max(12, int(round((self.clip_duration * 12) / 2.0)))
+        self.circular_frame_buffer = collections.deque(maxlen=half_frames)
+        self.clip_post_target = half_frames
         self.pending_clips = []  # active post-incident capture jobs
 
         # Intrusion temporal confirmation & incident debounce
@@ -1123,12 +1160,16 @@ class CameraProcessor:
             return int(url)
         return url
 
-    def _queue_evidence_clip(self, clip_path, trigger_frame, trigger_ts, target_post=30, max_duration=3.5):
+    def _queue_evidence_clip(self, clip_path, trigger_frame, trigger_ts, target_post=None, max_duration=None):
         """
-        Queues a true pre + post incident ~5-second WebM evidence clip.
-        Snapshots ~2.5s of pre-incident frames immediately and continues recording
-        ~2.5s of live threat/post-incident frames before encoding atomically.
+        Queues a true pre + post incident WebM evidence clip (split 50/50 around trigger).
+        Snapshots pre-incident frames immediately and continues recording live threat/post-incident
+        frames before encoding atomically.
         """
+        if target_post is None:
+            target_post = getattr(self, 'clip_post_target', 30)
+        if max_duration is None:
+            max_duration = max(2.5, (getattr(self, 'clip_duration', 5) / 2.0) + 1.0)
         pre_frames = list(self.circular_frame_buffer)
         post_start = [(trigger_ts, trigger_frame.copy())]
 
@@ -1144,6 +1185,20 @@ class CameraProcessor:
             'trigger_ts': trigger_ts,
             'max_duration': max_duration,
         })
+
+    def apply_thresholds(self, rt):
+        """Applies updated SystemSettings thresholds live without restarting the camera thread."""
+        with self.lock:
+            if 'loitering_seconds' in rt:
+                self.loitering_threshold = float(rt['loitering_seconds'])
+            if 'clip_duration' in rt:
+                new_dur = max(3, min(10, int(rt['clip_duration'])))
+                if new_dur != getattr(self, 'clip_duration', 5):
+                    self.clip_duration = new_dur
+                    half_frames = max(12, int(round((new_dur * 12) / 2.0)))
+                    existing = list(self.circular_frame_buffer)
+                    self.circular_frame_buffer = collections.deque(existing[-half_frames:], maxlen=half_frames)
+                    self.clip_post_target = half_frames
 
     def _create_standby_frame(self, message="NO SIGNAL"):
         """Generate high-tech dark standby frame for offline/reconnecting states."""
@@ -1406,6 +1461,7 @@ class CameraProcessor:
 
             person_count = len(cached_p)
             raw_intruders = []
+            intrusion_conf_thresh = float(get_runtime_thresholds().get('intrusion_conf', 0.52))
 
             for p in cached_p:
                 x1, y1, x2, y2 = p['coords']
@@ -1414,8 +1470,8 @@ class CameraProcessor:
                 ph = y2 - y1
                 p_area = pw * ph
                 is_in_zone, anchor_pt = is_person_in_zone(x1, y1, x2, y2, zone_polygon)
-                # An unauthorized intrusion requires a confirmed person candidate (conf >= 0.52 and area >= 6,500px^2)
-                if is_in_zone and conf >= 0.52 and p_area >= 6500:
+                # An unauthorized intrusion requires a confirmed person candidate (conf >= intrusion_conf and area >= 6,500px^2)
+                if is_in_zone and conf >= intrusion_conf_thresh and p_area >= 6500:
                     raw_intruders.append({
                         'coords': (x1, y1, x2, y2),
                         'conf': conf,
@@ -1442,7 +1498,7 @@ class CameraProcessor:
                 ph = y2 - y1
                 p_area = pw * ph
                 is_in_zone, anchor_pt = is_person_in_zone(x1, y1, x2, y2, zone_polygon)
-                is_breach = is_confirmed_intruder and is_in_zone and conf >= 0.52 and p_area >= 6500
+                is_breach = is_confirmed_intruder and is_in_zone and conf >= intrusion_conf_thresh and p_area >= 6500
                 detected_persons_with_zone.append({
                     'track_id': p.get('track_id', 1),
                     'coords': (x1, y1, x2, y2),
@@ -1931,9 +1987,24 @@ class CameraManager:
         self._synced = False
 
     def initialize(self):
-        """Start shared inference worker and synchronize active cameras from DB."""
+        """Load DB thresholds, start shared inference worker, and sync active cameras."""
+        try:
+            from surveillance.models import SystemSettings
+            s = SystemSettings.get_settings()
+            update_runtime_thresholds(s.to_dict())
+        except Exception as e:
+            print(f"[CameraManager] Note loading SystemSettings defaults: {e}")
         SharedInferenceWorker.get_instance().start()
         self.sync_from_db()
+
+    def apply_runtime_thresholds(self, settings_dict):
+        """Propagate updated threshold settings live to worker and all running cameras."""
+        rt = update_runtime_thresholds(settings_dict)
+        with self.lock:
+            procs = list(self.processors.values())
+        for p in procs:
+            p.apply_thresholds(rt)
+        return rt
 
     def sync_from_db(self):
         """Load or create default camera and start processors for all active cameras."""

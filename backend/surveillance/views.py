@@ -8,7 +8,7 @@ from django.core.files.storage import FileSystemStorage
 from django.db.models import Count
 from django.utils import timezone
 
-from .models import SecurityIncident, Camera
+from .models import SecurityIncident, Camera, SystemSettings
 from .camera_engine import get_camera_manager, CameraManager, ZONE_PRESETS
 
 # Ensure camera manager initialized
@@ -50,6 +50,65 @@ def dashboard(request):
         'recent_incidents': recent_incidents,
         'recent_alerts': recent_alerts,
     })
+
+@auth_required
+def settings_dashboard(request):
+    settings_obj = SystemSettings.get_settings()
+    return render(request, 'surveillance/settings_dashboard.html', {
+        'settings': settings_obj,
+        'defaults': SystemSettings.DEFAULTS,
+    })
+
+@auth_required
+def api_settings(request):
+    settings_obj = SystemSettings.get_settings()
+    if request.method == 'GET':
+        return JsonResponse({'status': 'success', 'settings': settings_obj.to_dict(), 'defaults': SystemSettings.DEFAULTS})
+
+    if request.method == 'POST':
+        payload = {}
+        if request.content_type and 'application/json' in request.content_type:
+            try:
+                payload = json.loads(request.body)
+            except Exception:
+                return JsonResponse({'status': 'error', 'message': 'Invalid JSON payload.'}, status=400)
+        else:
+            payload = request.POST
+
+        if payload.get('action') == 'reset':
+            for k, v in SystemSettings.DEFAULTS.items():
+                setattr(settings_obj, k, v)
+            settings_obj.save()
+            data = settings_obj.to_dict()
+            _get_manager().apply_runtime_thresholds(data)
+            return JsonResponse({'status': 'success', 'message': 'Thresholds reset to verified defaults and applied live.', 'settings': data})
+
+        def _clamp_float(key, lo, hi, fallback):
+            try:
+                return round(max(lo, min(hi, float(payload.get(key, fallback)))), 2)
+            except (TypeError, ValueError):
+                return fallback
+
+        def _clamp_int(key, lo, hi, fallback):
+            try:
+                return max(lo, min(hi, int(float(payload.get(key, fallback)))))
+            except (TypeError, ValueError):
+                return fallback
+
+        settings_obj.person_conf = _clamp_float('person_conf', 0.25, 0.85, settings_obj.person_conf)
+        settings_obj.weapon_conf = _clamp_float('weapon_conf', 0.15, 0.80, settings_obj.weapon_conf)
+        settings_obj.fire_conf = _clamp_float('fire_conf', 0.20, 0.85, settings_obj.fire_conf)
+        settings_obj.smoke_conf = _clamp_float('smoke_conf', 0.25, 0.85, settings_obj.smoke_conf)
+        settings_obj.intrusion_conf = _clamp_float('intrusion_conf', 0.35, 0.85, settings_obj.intrusion_conf)
+        settings_obj.loitering_seconds = _clamp_float('loitering_seconds', 2.0, 60.0, settings_obj.loitering_seconds)
+        settings_obj.clip_duration = _clamp_int('clip_duration', 3, 10, settings_obj.clip_duration)
+        settings_obj.save()
+
+        data = settings_obj.to_dict()
+        _get_manager().apply_runtime_thresholds(data)
+        return JsonResponse({'status': 'success', 'message': 'Threshold settings saved and applied live!', 'settings': data})
+
+    return JsonResponse({'status': 'error', 'message': 'Invalid request method.'}, status=405)
 
 @auth_required
 def upload_dashboard(request):

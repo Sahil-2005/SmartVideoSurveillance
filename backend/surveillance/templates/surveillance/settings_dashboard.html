@@ -1,0 +1,313 @@
+{% extends 'surveillance/base.html' %}
+
+{% block main_content %}
+<div style="display: flex; flex-direction: column; gap: 1.4rem;">
+    <!-- Header Bar -->
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px; border-bottom: 1px solid var(--border-card); padding-bottom: 1.2rem;">
+        <div style="display: flex; align-items: center; gap: 14px;">
+            <div style="width: 46px; height: 46px; border-radius: 12px; background: var(--primary-blue-gradient); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 1.3rem; box-shadow: var(--primary-blue-glow);">
+                <i class="fa-solid fa-gear"></i>
+            </div>
+            <div>
+                <h2 style="font-family: var(--font-display); font-size: 1.3rem; font-weight: 800; color: var(--text-heading);">
+                    AI Detection Thresholds & Recording Settings
+                </h2>
+                <div style="font-size: 0.8rem; color: var(--text-muted); font-weight: 500; margin-top: 2px;">
+                    Fine-tune confidence gates, loitering dwell duration, and evidence clip length &bull; Applied live with zero restart
+                </div>
+            </div>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <button type="button" class="btn btn-outline" id="btn-reset-settings" onclick="resetThresholds()">
+                <i class="fa-solid fa-rotate-left"></i> Reset Defaults
+            </button>
+            <button type="button" class="btn btn-primary" id="btn-save-settings" onclick="saveThresholds()">
+                <i class="fa-solid fa-floppy-disk"></i> Save & Apply Live
+            </button>
+        </div>
+    </div>
+
+    <!-- Feedback Banner -->
+    <div id="settings-feedback" style="display: none; padding: 12px 16px; border-radius: 12px; font-size: 0.86rem; font-weight: 600; align-items: center; gap: 10px;"></div>
+
+    <!-- Settings Grid -->
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.4rem;">
+
+        <!-- Panel 1: AI Detection Confidence Thresholds -->
+        <div class="panel" style="display: flex; flex-direction: column; gap: 1.2rem;">
+            <div class="panel-header" style="margin-bottom: 0;">
+                <h3><i class="fa-solid fa-brain" style="color: var(--primary-blue);"></i> Model Confidence Gates</h3>
+                <span style="font-size: 0.72rem; padding: 3px 9px; border-radius: 8px; background: #eff6ff; color: var(--primary-blue); font-weight: 700;">Higher = Fewer False Alarms</span>
+            </div>
+
+            <!-- Person Confidence -->
+            <div class="slider-group">
+                <div class="slider-header">
+                    <label for="cfg-person-conf"><i class="fa-solid fa-user-shield" style="color: #1d6ff2;"></i> Person Detection</label>
+                    <span class="slider-value" id="val-person-conf">{{ settings.person_conf|floatformat:2 }}</span>
+                </div>
+                <input type="range" id="cfg-person-conf" class="threshold-slider" min="0.25" max="0.85" step="0.01" value="{{ settings.person_conf }}">
+                <div class="slider-hint">Default: <strong>0.45</strong> &bull; Minimum YOLO11n confidence to register an occupant.</div>
+            </div>
+
+            <!-- Weapon Confidence -->
+            <div class="slider-group">
+                <div class="slider-header">
+                    <label for="cfg-weapon-conf"><i class="fa-solid fa-gun" style="color: #dc2626;"></i> Weapon Guard (Knife & Pistol)</label>
+                    <span class="slider-value danger" id="val-weapon-conf">{{ settings.weapon_conf|floatformat:2 }}</span>
+                </div>
+                <input type="range" id="cfg-weapon-conf" class="threshold-slider" min="0.15" max="0.80" step="0.01" value="{{ settings.weapon_conf }}">
+                <div class="slider-hint">Default: <strong>0.30</strong> &bull; Base confidence gate (shifts tiered knife & pistol filters together).</div>
+            </div>
+
+            <!-- Fire Confidence -->
+            <div class="slider-group">
+                <div class="slider-header">
+                    <label for="cfg-fire-conf"><i class="fa-solid fa-fire-flame-curved" style="color: #ea580c;"></i> Fire Hazard Detection</label>
+                    <span class="slider-value warning" id="val-fire-conf">{{ settings.fire_conf|floatformat:2 }}</span>
+                </div>
+                <input type="range" id="cfg-fire-conf" class="threshold-slider" min="0.20" max="0.85" step="0.01" value="{{ settings.fire_conf }}">
+                <div class="slider-hint">Default: <strong>0.35</strong> &bull; Combined with incandescent flame core verification.</div>
+            </div>
+
+            <!-- Smoke Confidence -->
+            <div class="slider-group">
+                <div class="slider-header">
+                    <label for="cfg-smoke-conf"><i class="fa-solid fa-smog" style="color: #64748b;"></i> Smoke Hazard Detection</label>
+                    <span class="slider-value neutral" id="val-smoke-conf">{{ settings.smoke_conf|floatformat:2 }}</span>
+                </div>
+                <input type="range" id="cfg-smoke-conf" class="threshold-slider" min="0.25" max="0.85" step="0.01" value="{{ settings.smoke_conf }}">
+                <div class="slider-hint">Default: <strong>0.45</strong> &bull; Drops by 0.05 automatically when accompanying active fire.</div>
+            </div>
+        </div>
+
+        <!-- Panel 2: Zone Intrusion, Loitering & Recording -->
+        <div style="display: flex; flex-direction: column; gap: 1.4rem;">
+            <div class="panel" style="display: flex; flex-direction: column; gap: 1.2rem;">
+                <div class="panel-header" style="margin-bottom: 0;">
+                    <h3><i class="fa-solid fa-draw-polygon" style="color: #d97706;"></i> Intrusion & Loitering Rules</h3>
+                    <span style="font-size: 0.72rem; padding: 3px 9px; border-radius: 8px; background: #fffbeb; color: #b45309; font-weight: 700;">Zone Security</span>
+                </div>
+
+                <!-- Intrusion Confidence -->
+                <div class="slider-group">
+                    <div class="slider-header">
+                        <label for="cfg-intrusion-conf"><i class="fa-solid fa-triangle-exclamation" style="color: #d97706;"></i> Intrusion Breach Confidence</label>
+                        <span class="slider-value warning" id="val-intrusion-conf">{{ settings.intrusion_conf|floatformat:2 }}</span>
+                    </div>
+                    <input type="range" id="cfg-intrusion-conf" class="threshold-slider" min="0.35" max="0.85" step="0.01" value="{{ settings.intrusion_conf }}">
+                    <div class="slider-hint">Default: <strong>0.52</strong> &bull; Confidence required for an occupant inside a zone to trigger a breach.</div>
+                </div>
+
+                <!-- Loitering Seconds -->
+                <div class="slider-group">
+                    <div class="slider-header">
+                        <label for="cfg-loitering-seconds"><i class="fa-solid fa-clock-rotate-left" style="color: #8b5cf6;"></i> Loitering Dwell Threshold</label>
+                        <span class="slider-value purple" id="val-loitering-seconds">{{ settings.loitering_seconds|floatformat:0 }}s</span>
+                    </div>
+                    <input type="range" id="cfg-loitering-seconds" class="threshold-slider" min="2" max="60" step="1" value="{{ settings.loitering_seconds }}">
+                    <div class="slider-hint">Default: <strong>8s</strong> &bull; Seconds an occupant must remain in a restricted zone before escalating to Loitering.</div>
+                </div>
+            </div>
+
+            <div class="panel" style="display: flex; flex-direction: column; gap: 1.2rem;">
+                <div class="panel-header" style="margin-bottom: 0;">
+                    <h3><i class="fa-solid fa-film" style="color: #0d9488;"></i> Automated Evidence Video</h3>
+                    <span style="font-size: 0.72rem; padding: 3px 9px; border-radius: 8px; background: #f0fdfa; color: #0f766e; font-weight: 700;">WebM (VP8)</span>
+                </div>
+
+                <!-- Clip Duration -->
+                <div class="slider-group">
+                    <div class="slider-header">
+                        <label for="cfg-clip-duration"><i class="fa-solid fa-video" style="color: #0d9488;"></i> Total Pre + Post Clip Length</label>
+                        <span class="slider-value teal" id="val-clip-duration">{{ settings.clip_duration }}s</span>
+                    </div>
+                    <input type="range" id="cfg-clip-duration" class="threshold-slider" min="3" max="10" step="1" value="{{ settings.clip_duration }}">
+                    <div class="slider-hint" id="clip-split-hint">Captures ~2.5s before + ~2.5s during/after threat (at 12 FPS).</div>
+                </div>
+
+                <div style="font-size: 0.76rem; color: var(--text-muted); border-top: 1px solid var(--border-card); padding-top: 10px; display: flex; justify-content: space-between; align-items: center;">
+                    <span>Last Saved: <strong id="settings-updated-at">{% if settings.updated_at %}{{ settings.updated_at|date:"Y-m-d H:i:s" }}{% else %}Default profile{% endif %}</strong></span>
+                    <a href="javascript:void(0)" onclick="openCameraModal('list')" style="color: var(--primary-blue); font-weight: 600; text-decoration: none;">
+                        <i class="fa-solid fa-sliders"></i> Per-Camera Toggles &rarr;
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<style>
+    .slider-group {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 12px 14px;
+        background: #f8fafc;
+        border: 1px solid var(--border-card);
+        border-radius: 12px;
+    }
+    .slider-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 0.88rem;
+        font-weight: 700;
+        color: var(--text-heading);
+    }
+    .slider-header label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        cursor: pointer;
+    }
+    .slider-value {
+        font-family: var(--font-mono);
+        font-size: 0.84rem;
+        font-weight: 800;
+        padding: 2px 10px;
+        border-radius: 8px;
+        background: #eff6ff;
+        color: var(--primary-blue);
+    }
+    .slider-value.danger { background: #fef2f2; color: #dc2626; }
+    .slider-value.warning { background: #fff7ed; color: #ea580c; }
+    .slider-value.neutral { background: #f1f5f9; color: #475569; }
+    .slider-value.purple { background: #f5f3ff; color: #7c3aed; }
+    .slider-value.teal { background: #f0fdfa; color: #0f766e; }
+    .threshold-slider {
+        width: 100%;
+        height: 6px;
+        accent-color: var(--primary-blue);
+        cursor: pointer;
+    }
+    .slider-hint {
+        font-size: 0.74rem;
+        color: var(--text-muted);
+    }
+</style>
+{% endblock %}
+
+{% block extra_scripts %}
+    function bindSlider(inputId, valId, fmt) {
+        const input = document.getElementById(inputId);
+        const valEl = document.getElementById(valId);
+        if (!input || !valEl) return;
+        const update = () => {
+            valEl.innerText = fmt(input.value);
+            if (inputId === 'cfg-clip-duration') {
+                const half = (parseFloat(input.value) / 2).toFixed(1);
+                const hint = document.getElementById('clip-split-hint');
+                if (hint) hint.innerText = `Captures ~${half}s before + ~${half}s during/after threat (at 12 FPS).`;
+            }
+        };
+        input.addEventListener('input', update);
+        update();
+    }
+
+    bindSlider('cfg-person-conf', 'val-person-conf', v => parseFloat(v).toFixed(2));
+    bindSlider('cfg-weapon-conf', 'val-weapon-conf', v => parseFloat(v).toFixed(2));
+    bindSlider('cfg-fire-conf', 'val-fire-conf', v => parseFloat(v).toFixed(2));
+    bindSlider('cfg-smoke-conf', 'val-smoke-conf', v => parseFloat(v).toFixed(2));
+    bindSlider('cfg-intrusion-conf', 'val-intrusion-conf', v => parseFloat(v).toFixed(2));
+    bindSlider('cfg-loitering-seconds', 'val-loitering-seconds', v => `${parseInt(v, 10)}s`);
+    bindSlider('cfg-clip-duration', 'val-clip-duration', v => `${parseInt(v, 10)}s`);
+
+    function showSettingsFeedback(message, isError = false) {
+        const el = document.getElementById('settings-feedback');
+        if (!el) return;
+        el.style.display = 'flex';
+        if (isError) {
+            el.style.background = '#fef2f2';
+            el.style.border = '1px solid #fecaca';
+            el.style.color = '#b91c1c';
+            el.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> ${message}`;
+        } else {
+            el.style.background = '#ecfdf5';
+            el.style.border = '1px solid #a7f3d0';
+            el.style.color = '#047857';
+            el.innerHTML = `<i class="fa-solid fa-circle-check"></i> ${message}`;
+        }
+    }
+
+    function applyValuesToUI(s) {
+        const map = {
+            'cfg-person-conf': s.person_conf,
+            'cfg-weapon-conf': s.weapon_conf,
+            'cfg-fire-conf': s.fire_conf,
+            'cfg-smoke-conf': s.smoke_conf,
+            'cfg-intrusion-conf': s.intrusion_conf,
+            'cfg-loitering-seconds': s.loitering_seconds,
+            'cfg-clip-duration': s.clip_duration,
+        };
+        Object.entries(map).forEach(([id, val]) => {
+            const el = document.getElementById(id);
+            if (el && val !== undefined) {
+                el.value = val;
+                el.dispatchEvent(new Event('input'));
+            }
+        });
+        const updEl = document.getElementById('settings-updated-at');
+        if (updEl && s.updated_at) updEl.innerText = s.updated_at;
+    }
+
+    async function saveThresholds() {
+        const btn = document.getElementById('btn-save-settings');
+        if (btn) btn.disabled = true;
+        try {
+            const payload = {
+                person_conf: parseFloat(document.getElementById('cfg-person-conf').value),
+                weapon_conf: parseFloat(document.getElementById('cfg-weapon-conf').value),
+                fire_conf: parseFloat(document.getElementById('cfg-fire-conf').value),
+                smoke_conf: parseFloat(document.getElementById('cfg-smoke-conf').value),
+                intrusion_conf: parseFloat(document.getElementById('cfg-intrusion-conf').value),
+                loitering_seconds: parseFloat(document.getElementById('cfg-loitering-seconds').value),
+                clip_duration: parseInt(document.getElementById('cfg-clip-duration').value, 10),
+            };
+            const res = await fetch('/api/settings', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrfToken,
+                },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'success') {
+                applyValuesToUI(data.settings);
+                showSettingsFeedback(data.message || 'Settings saved and applied live!');
+            } else {
+                showSettingsFeedback(data.message || 'Failed to save settings.', true);
+            }
+        } catch (e) {
+            showSettingsFeedback('Network error saving settings: ' + e, true);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function resetThresholds() {
+        if (!confirm('Reset all detection thresholds and recording settings back to verified defaults?')) return;
+        try {
+            const res = await fetch('/api/settings', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrfToken,
+                },
+                body: JSON.stringify({ action: 'reset' }),
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'success') {
+                applyValuesToUI(data.settings);
+                showSettingsFeedback(data.message || 'Thresholds reset to defaults.');
+            } else {
+                showSettingsFeedback(data.message || 'Failed to reset settings.', true);
+            }
+        } catch (e) {
+            showSettingsFeedback('Network error resetting settings: ' + e, true);
+        }
+    }
+{% endblock %}
+

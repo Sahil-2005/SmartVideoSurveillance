@@ -62,3 +62,49 @@ class SecurityIncident(models.Model):
     def __str__(self):
         return f"{self.threat_type} at {self.timestamp:%Y-%m-%d %H:%M:%S} ({self.severity})"
 
+
+class SystemSettings(models.Model):
+    """Singleton configuration model for live AI detection thresholds & recording rules."""
+    DEFAULTS = {
+        'person_conf': 0.45,
+        'weapon_conf': 0.30,
+        'fire_conf': 0.35,
+        'smoke_conf': 0.45,
+        'intrusion_conf': 0.52,
+        'loitering_seconds': 8.0,
+        'clip_duration': 5,
+    }
+
+    person_conf = models.FloatField(default=0.45)
+    weapon_conf = models.FloatField(default=0.30)
+    fire_conf = models.FloatField(default=0.35)
+    smoke_conf = models.FloatField(default=0.45)
+    intrusion_conf = models.FloatField(default=0.52)
+    loitering_seconds = models.FloatField(default=8.0)
+    clip_duration = models.IntegerField(default=5)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'System Settings'
+        verbose_name_plural = 'System Settings'
+
+    @classmethod
+    def get_settings(cls):
+        obj, _ = cls.objects.get_or_create(pk=1, defaults=cls.DEFAULTS)
+        return obj
+
+    def to_dict(self):
+        return {
+            'person_conf': round(float(self.person_conf), 2),
+            'weapon_conf': round(float(self.weapon_conf), 2),
+            'fire_conf': round(float(self.fire_conf), 2),
+            'smoke_conf': round(float(self.smoke_conf), 2),
+            'intrusion_conf': round(float(self.intrusion_conf), 2),
+            'loitering_seconds': round(float(self.loitering_seconds), 1),
+            'clip_duration': int(self.clip_duration),
+            'updated_at': self.updated_at.strftime('%Y-%m-%d %H:%M:%S') if self.updated_at else None,
+        }
+
+    def __str__(self):
+        return "Global Surveillance Threshold Settings"
+

@@ -876,6 +876,9 @@
             <a href="{% url 'upload_dashboard' %}" class="nav-item {% if request.path == '/upload-dashboard' %}active{% endif %}">
                 <i class="fa-solid fa-cloud-arrow-up"></i> <span>Media Upload</span>
             </a>
+            <a href="{% url 'settings_dashboard' %}" class="nav-item {% if request.path == '/settings-dashboard' %}active{% endif %}">
+                <i class="fa-solid fa-gear"></i> <span>AI Thresholds</span>
+            </a>
             <a href="{% url 'logout' %}" class="nav-item" style="margin-top: 10px; color: #ef4444;">
                 <i class="fa-solid fa-right-from-bracket" style="color: #ef4444;"></i> <span>Logout</span>
             </a>
