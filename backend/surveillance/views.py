@@ -8,7 +8,7 @@ from django.core.files.storage import FileSystemStorage
 from django.db.models import Count
 from django.utils import timezone
 
-from .models import SecurityIncident, Camera
+from .models import SecurityIncident, Camera, SystemSettings
 from .camera_engine import get_camera_manager, CameraManager, ZONE_PRESETS
 
 # Ensure camera manager initialized
@@ -52,6 +52,65 @@ def dashboard(request):
     })
 
 @auth_required
+def settings_dashboard(request):
+    settings_obj = SystemSettings.get_settings()
+    return render(request, 'surveillance/settings_dashboard.html', {
+        'settings': settings_obj,
+        'defaults': SystemSettings.DEFAULTS,
+    })
+
+@auth_required
+def api_settings(request):
+    settings_obj = SystemSettings.get_settings()
+    if request.method == 'GET':
+        return JsonResponse({'status': 'success', 'settings': settings_obj.to_dict(), 'defaults': SystemSettings.DEFAULTS})
+
+    if request.method == 'POST':
+        payload = {}
+        if request.content_type and 'application/json' in request.content_type:
+            try:
+                payload = json.loads(request.body)
+            except Exception:
+                return JsonResponse({'status': 'error', 'message': 'Invalid JSON payload.'}, status=400)
+        else:
+            payload = request.POST
+
+        if payload.get('action') == 'reset':
+            for k, v in SystemSettings.DEFAULTS.items():
+                setattr(settings_obj, k, v)
+            settings_obj.save()
+            data = settings_obj.to_dict()
+            _get_manager().apply_runtime_thresholds(data)
+            return JsonResponse({'status': 'success', 'message': 'Thresholds reset to verified defaults and applied live.', 'settings': data})
+
+        def _clamp_float(key, lo, hi, fallback):
+            try:
+                return round(max(lo, min(hi, float(payload.get(key, fallback)))), 2)
+            except (TypeError, ValueError):
+                return fallback
+
+        def _clamp_int(key, lo, hi, fallback):
+            try:
+                return max(lo, min(hi, int(float(payload.get(key, fallback)))))
+            except (TypeError, ValueError):
+                return fallback
+
+        settings_obj.person_conf = _clamp_float('person_conf', 0.25, 0.85, settings_obj.person_conf)
+        settings_obj.weapon_conf = _clamp_float('weapon_conf', 0.15, 0.80, settings_obj.weapon_conf)
+        settings_obj.fire_conf = _clamp_float('fire_conf', 0.20, 0.85, settings_obj.fire_conf)
+        settings_obj.smoke_conf = _clamp_float('smoke_conf', 0.25, 0.85, settings_obj.smoke_conf)
+        settings_obj.intrusion_conf = _clamp_float('intrusion_conf', 0.35, 0.85, settings_obj.intrusion_conf)
+        settings_obj.loitering_seconds = _clamp_float('loitering_seconds', 2.0, 60.0, settings_obj.loitering_seconds)
+        settings_obj.clip_duration = _clamp_int('clip_duration', 3, 10, settings_obj.clip_duration)
+        settings_obj.save()
+
+        data = settings_obj.to_dict()
+        _get_manager().apply_runtime_thresholds(data)
+        return JsonResponse({'status': 'success', 'message': 'Threshold settings saved and applied live!', 'settings': data})
+
+    return JsonResponse({'status': 'error', 'message': 'Invalid request method.'}, status=405)
+
+@auth_required
 def upload_dashboard(request):
     upload_cam = Camera.objects.filter(camera_type='upload', is_active=True).first()
     return render(request, 'surveillance/upload_dashboard.html', {
@@ -87,6 +146,11 @@ def analytics_dashboard(request):
     total_incidents = incidents.count()
     weapon_incidents = incidents.filter(threat_type__icontains='WEAPON').count()
     intrusion_incidents = incidents.filter(threat_type__icontains='INTRUSION').count()
+    hazard_incidents = (
+        incidents.filter(threat_type__icontains='FIRE').count()
+        + incidents.filter(threat_type__icontains='SMOKE').count()
+    )
+    loitering_incidents = incidents.filter(threat_type__icontains='LOITER').count()
 
     top_cam_entry = (
         incidents.filter(camera__isnull=False)
@@ -105,6 +169,8 @@ def analytics_dashboard(request):
         'total_incidents': total_incidents,
         'weapon_incidents': weapon_incidents,
         'intrusion_incidents': intrusion_incidents,
+        'hazard_incidents': hazard_incidents,
+        'loitering_incidents': loitering_incidents,
         'top_sector': top_sector,
         'recent_incidents': recent_incidents,
     })
@@ -143,12 +209,23 @@ def get_stats(request):
     if all_stats['cameras']:
         primary_cam = all_stats['cameras'][0]
 
+    threat_type = 'NONE'
+    if all_stats.get('total_fire_smoke', 0) > 0:
+        threat_type = 'FIRE'
+    elif all_stats['total_weapons'] > 0:
+        threat_type = 'WEAPON'
+    elif all_stats.get('total_loitering', 0) > 0:
+        threat_type = 'LOITERING'
+    elif all_stats['total_intruders'] > 0:
+        threat_type = 'INTRUSION'
+
     response_data = {
         'person_count': primary_cam['person_count'] if primary_cam else 0,
         'intruder_count': primary_cam['intruder_count'] if primary_cam else 0,
         'weapon_count': primary_cam['weapon_count'] if primary_cam else 0,
+        'loitering_count': primary_cam.get('loitering_count', 0) if primary_cam else 0,
         'alert_active': all_stats['alert_active'],
-        'threat_type': 'FIRE' if all_stats.get('total_fire_smoke', 0) > 0 else ('WEAPON' if all_stats['total_weapons'] > 0 else ('INTRUSION' if all_stats['total_intruders'] > 0 else 'NONE')),
+        'threat_type': threat_type,
         'status': all_stats['system_status'],
         'total_cameras': all_stats['total_cameras'],
         'online_cameras': all_stats['online_cameras'],
@@ -156,6 +233,7 @@ def get_stats(request):
         'total_intruders': all_stats['total_intruders'],
         'total_weapons': all_stats['total_weapons'],
         'total_fire_smoke': all_stats.get('total_fire_smoke', 0),
+        'total_loitering': all_stats.get('total_loitering', 0),
         'cameras': all_stats['cameras']
     }
     return JsonResponse(response_data)
@@ -163,8 +241,8 @@ def get_stats(request):
 @auth_required
 def get_analytics(request):
     camera_id = request.GET.get('camera_id')
-    now = timezone.now()
-    seven_days_ago = now - timedelta(days=6)
+    time_range = request.GET.get('range', '7d')
+    now_local = timezone.localtime(timezone.now())
 
     all_incidents = SecurityIncident.objects.all()
     if camera_id and camera_id.isdigit():
@@ -173,26 +251,79 @@ def get_analytics(request):
     total_count = all_incidents.count()
     weapon_count = all_incidents.filter(threat_type__icontains='WEAPON').count()
     intrusion_count = all_incidents.filter(threat_type__icontains='INTRUSION').count()
-    other_count = max(0, total_count - weapon_count - intrusion_count)
+    fire_count = all_incidents.filter(threat_type__icontains='FIRE').count()
+    smoke_count = all_incidents.filter(threat_type__icontains='SMOKE').count()
+    loiter_count = all_incidents.filter(threat_type__icontains='LOITER').count()
+    hazard_count = fire_count + smoke_count
+    other_count = max(0, total_count - weapon_count - intrusion_count - hazard_count - loiter_count)
 
-    daily_labels = []
-    daily_values = []
-    for i in range(7):
-        day_date = (seven_days_ago + timedelta(days=i)).date()
-        daily_labels.append(day_date.strftime('%b %d'))
-        day_count = all_incidents.filter(timestamp__date=day_date).count()
-        daily_values.append(day_count)
+    top_cam_entry = (
+        all_incidents.filter(camera__isnull=False)
+        .values('camera__name')
+        .annotate(cnt=Count('id'))
+        .order_by('-cnt')
+        .first()
+    )
+    top_sector = top_cam_entry['camera__name'] if top_cam_entry else 'All Sectors Secure'
+
+    # Materialize localized timestamps once for accurate local-timezone bucketing
+    inc_records = [
+        (timezone.localtime(inc.timestamp), inc.severity)
+        for inc in all_incidents.only('timestamp', 'severity')
+    ]
+
+    # Build range-aware timeline buckets (supports dashboard 1h / 24h / 7d / 30d tabs)
+    trend_labels = []
+    trend_data = []
+    trend_critical = []
+
+    if time_range == '1h':
+        # Six 10-minute buckets covering the last hour
+        for i in range(5, -1, -1):
+            b_end = now_local - timedelta(minutes=i * 10)
+            b_start = b_end - timedelta(minutes=10)
+            trend_labels.append(b_end.strftime('%H:%M'))
+            in_bucket = [sev for ts, sev in inc_records if b_start <= ts <= b_end]
+            trend_data.append(len(in_bucket))
+            trend_critical.append(sum(1 for sev in in_bucket if sev == 'CRITICAL'))
+    elif time_range == '24h':
+        # Six 4-hour buckets covering the last 24 hours
+        for i in range(5, -1, -1):
+            b_end = now_local - timedelta(hours=i * 4)
+            b_start = b_end - timedelta(hours=4)
+            trend_labels.append(b_end.strftime('%H:00'))
+            in_bucket = [sev for ts, sev in inc_records if b_start <= ts <= b_end]
+            trend_data.append(len(in_bucket))
+            trend_critical.append(sum(1 for sev in in_bucket if sev == 'CRITICAL'))
+    elif time_range == '30d':
+        # Six 5-day buckets covering the last 30 days
+        today = now_local.date()
+        for i in range(5, -1, -1):
+            d_end = today - timedelta(days=i * 5)
+            d_start = d_end - timedelta(days=4)
+            trend_labels.append(d_end.strftime('%b %d'))
+            in_bucket = [sev for ts, sev in inc_records if d_start <= ts.date() <= d_end]
+            trend_data.append(len(in_bucket))
+            trend_critical.append(sum(1 for sev in in_bucket if sev == 'CRITICAL'))
+    else:
+        # Default 7d: one bucket per calendar day (local timezone)
+        today = now_local.date()
+        for i in range(6, -1, -1):
+            day_date = today - timedelta(days=i)
+            trend_labels.append(day_date.strftime('%b %d'))
+            in_bucket = [sev for ts, sev in inc_records if ts.date() == day_date]
+            trend_data.append(len(in_bucket))
+            trend_critical.append(sum(1 for sev in in_bucket if sev == 'CRITICAL'))
 
     hourly_labels = ["00-04h", "04-08h", "08-12h", "12-16h", "16-20h", "20-24h"]
     hourly_values = [0] * 6
-    for inc in all_incidents:
-        h = inc.timestamp.hour
-        window_idx = min(5, h // 4)
+    for ts, _ in inc_records:
+        window_idx = min(5, ts.hour // 4)
         hourly_values[window_idx] += 1
 
     cam_labels = []
     cam_values = []
-    for c in Camera.objects.exclude(camera_type='upload'):
+    for c in Camera.objects.exclude(camera_type='upload').order_by('id'):
         cnt = all_incidents.filter(camera=c).count()
         cam_labels.append(c.name)
         cam_values.append(cnt)
@@ -201,13 +332,18 @@ def get_analytics(request):
         'total': total_count,
         'weapons': weapon_count,
         'intrusions': intrusion_count,
+        'hazards': hazard_count,
+        'loitering': loiter_count,
+        'top_sector': top_sector,
+        'range': time_range,
         'breakdown': {
-            'labels': ['Intrusions', 'Weapons', 'Other'],
-            'data': [intrusion_count, weapon_count, other_count]
+            'labels': ['Intrusions', 'Weapons', 'Fire & Smoke', 'Loitering', 'Other'],
+            'data': [intrusion_count, weapon_count, hazard_count, loiter_count, other_count]
         },
         'trend': {
-            'labels': daily_labels,
-            'data': daily_values
+            'labels': trend_labels,
+            'data': trend_data,
+            'critical': trend_critical
         },
         'hourly': {
             'labels': hourly_labels,
@@ -243,9 +379,12 @@ def camera_list(request):
             'intruder_count': s.get('intruder_count', 0),
             'weapon_count': s.get('weapon_count', 0),
             'fire_smoke_count': s.get('fire_smoke_count', 0),
+            'loitering_count': s.get('loitering_count', 0),
             'person_detection': c.person_detection,
             'weapon_detection': c.weapon_detection,
             'fire_smoke_detection': c.fire_smoke_detection,
+            'loitering_detection': c.loitering_detection,
+            'object_tracking': getattr(c, 'object_tracking', False),
             'zone_mode': c.zone_mode,
             'zone_config': c.zone_config,
             'last_seen': s.get('last_seen', None)
@@ -272,6 +411,8 @@ def camera_add(request):
         p_detect = request.POST.get('person_detection', 'true').lower() in ('true', '1', 'on')
         w_detect = request.POST.get('weapon_detection', 'true').lower() in ('true', '1', 'on')
         fs_detect = request.POST.get('fire_smoke_detection', 'true').lower() in ('true', '1', 'on')
+        l_detect = request.POST.get('loitering_detection', 'true').lower() in ('true', '1', 'on')
+        t_detect = request.POST.get('object_tracking', 'false').lower() in ('true', '1', 'on')
 
         cam = Camera.objects.create(
             name=name,
@@ -283,7 +424,9 @@ def camera_add(request):
             zone_config={'x1': 320, 'y1': 0, 'x2': 640, 'y2': 480},
             person_detection=p_detect,
             weapon_detection=w_detect,
-            fire_smoke_detection=fs_detect
+            fire_smoke_detection=fs_detect,
+            loitering_detection=l_detect,
+            object_tracking=t_detect
         )
 
         mgr = _get_manager()
@@ -325,6 +468,10 @@ def camera_edit(request, camera_id):
             cam.weapon_detection = request.POST.get('weapon_detection').lower() in ('true', '1', 'on')
         if 'fire_smoke_detection' in request.POST:
             cam.fire_smoke_detection = request.POST.get('fire_smoke_detection').lower() in ('true', '1', 'on')
+        if 'loitering_detection' in request.POST:
+            cam.loitering_detection = request.POST.get('loitering_detection').lower() in ('true', '1', 'on')
+        if 'object_tracking' in request.POST:
+            cam.object_tracking = request.POST.get('object_tracking').lower() in ('true', '1', 'on')
 
         cam.save()
 
@@ -337,7 +484,9 @@ def camera_edit(request, camera_id):
                 location=cam.location,
                 person_detection=cam.person_detection,
                 weapon_detection=cam.weapon_detection,
-                fire_smoke_detection=cam.fire_smoke_detection
+                fire_smoke_detection=cam.fire_smoke_detection,
+                loitering_detection=cam.loitering_detection,
+                object_tracking=cam.object_tracking
             )
         elif cam.is_active:
             mgr.start_camera(cam)
@@ -536,7 +685,8 @@ def upload_source(request):
                 'zone_config': {'x1': 320, 'y1': 0, 'x2': 640, 'y2': 480},
                 'person_detection': True,
                 'weapon_detection': True,
-                'fire_smoke_detection': True
+                'fire_smoke_detection': True,
+                'loitering_detection': True
             }
         )
         if not created:
@@ -546,6 +696,7 @@ def upload_source(request):
             cam.person_detection = True
             cam.weapon_detection = True
             cam.fire_smoke_detection = True
+            cam.loitering_detection = True
             cam.save()
 
         mgr = _get_manager()
@@ -583,12 +734,13 @@ def delete_incident(request):
             
         try:
             incident = SecurityIncident.objects.get(id=incident_id)
-            if incident.snapshot:
-                try:
-                    if os.path.exists(incident.snapshot.path):
-                        os.remove(incident.snapshot.path)
-                except Exception as e:
-                    print("Error removing snapshot file:", e)
+            for field in (incident.snapshot, incident.video_clip):
+                if field:
+                    try:
+                        if os.path.exists(field.path):
+                            os.remove(field.path)
+                    except Exception as e:
+                        print("Error removing evidence file:", e)
             incident.delete()
             return JsonResponse({'status': 'success'})
         except SecurityIncident.DoesNotExist:
@@ -601,12 +753,13 @@ def clear_all_incidents(request):
         try:
             incidents = SecurityIncident.objects.all()
             for incident in incidents:
-                if incident.snapshot:
-                    try:
-                        if os.path.exists(incident.snapshot.path):
-                            os.remove(incident.snapshot.path)
-                    except Exception:
-                        pass
+                for field in (incident.snapshot, incident.video_clip):
+                    if field:
+                        try:
+                            if os.path.exists(field.path):
+                                os.remove(field.path)
+                        except Exception:
+                            pass
             incidents.delete()
             return JsonResponse({'status': 'success'})
         except Exception as e:

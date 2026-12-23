@@ -8,6 +8,7 @@ urlpatterns = [
     path('upload-dashboard', views.upload_dashboard, name='upload_dashboard'),
     path('logs-dashboard', views.logs_dashboard, name='logs_dashboard'),
     path('analytics-dashboard', views.analytics_dashboard, name='analytics_dashboard'),
+    path('settings-dashboard', views.settings_dashboard, name='settings_dashboard'),
     
     # Video Streaming Feeds
     path('video_feed', views.video_feed, name='video_feed'),
@@ -23,6 +24,7 @@ urlpatterns = [
     path('api/delete-incident', views.delete_incident, name='delete_incident'),
     path('api/clear-all-incidents', views.clear_all_incidents, name='clear_all_incidents'),
     path('api/analytics', views.get_analytics, name='get_analytics'),
+    path('api/settings', views.api_settings, name='api_settings'),
 
     # Multi-Camera Management APIs
     path('api/cameras', views.camera_list, name='camera_list'),

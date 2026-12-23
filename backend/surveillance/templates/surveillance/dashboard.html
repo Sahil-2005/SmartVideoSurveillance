@@ -33,10 +33,10 @@
                 </div>
                 <div>
                     <div class="stat-number" id="stat-cams-online">{{ camera_count }}</div>
-                    <div class="stat-label">Total Cameras</div>
+                    <div class="stat-label">Online Cameras</div>
                 </div>
-                <div class="stat-trend-badge green-badge">
-                    <i class="fa-solid fa-arrow-up"></i> 0%
+                <div class="stat-trend-badge green-badge" id="cams-trend-badge">
+                    <i class="fa-solid fa-signal"></i> Active
                 </div>
             </div>
             <!-- Bottom Wave Graphic -->
@@ -56,8 +56,8 @@
                     <div class="stat-number" id="stat-people">0</div>
                     <div class="stat-label">People Detected</div>
                 </div>
-                <div class="stat-trend-badge green-badge">
-                    <i class="fa-solid fa-arrow-up"></i> +50%
+                <div class="stat-trend-badge green-badge" id="people-trend-badge">
+                    <i class="fa-solid fa-eye"></i> Live
                 </div>
             </div>
             <!-- Bottom Wave Graphic -->
@@ -77,8 +77,8 @@
                     <div class="stat-number" id="stat-threats" style="color: var(--accent-red-dark);">0</div>
                     <div class="stat-label">Active Threat</div>
                 </div>
-                <div class="stat-trend-badge red-badge" id="threat-trend-badge">
-                    <i class="fa-solid fa-arrow-up"></i> +1
+                <div class="stat-trend-badge green-badge" id="threat-trend-badge">
+                    <i class="fa-solid fa-shield-check"></i> Clear
                 </div>
             </div>
             <!-- Bottom Wave Graphic -->
@@ -95,10 +95,10 @@
                     <i class="fa-solid fa-heart-pulse"></i>
                 </div>
                 <div>
-                    <div class="stat-number">98%</div>
+                    <div class="stat-number" id="stat-health">--%</div>
                     <div class="stat-label">System Health</div>
                 </div>
-                <div class="stat-trend-badge green-badge">
+                <div class="stat-trend-badge green-badge" id="health-trend-badge">
                     <i class="fa-solid fa-check"></i> Normal
                 </div>
             </div>
@@ -230,7 +230,7 @@
                 <div class="alerts-list">
                     {% if recent_alerts %}
                         {% for alert in recent_alerts %}
-                        <div class="alert-item {% if alert.severity == 'CRITICAL' or 'WEAPON' in alert.threat_type %}alert-critical{% else %}alert-warning{% endif %}" {% if alert.snapshot %}onclick="openEvidenceLightbox('{{ alert.snapshot.url }}', '{{ alert.threat_type }} - {{ alert.camera.name|default:alert.source|escapejs }}', '{{ alert.timestamp|date:'Y-m-d H:i:s' }}', '{{ alert.threat_type }}')" style="cursor: pointer;"{% endif %}>
+                        <div class="alert-item {% if alert.severity == 'CRITICAL' or 'WEAPON' in alert.threat_type %}alert-critical{% else %}alert-warning{% endif %}" {% if alert.snapshot or alert.video_clip %}onclick="openEvidenceLightbox('{{ alert.snapshot.url|default:'' }}', '{{ alert.threat_type }} - {{ alert.camera.name|default:alert.source|escapejs }}', '{{ alert.timestamp|date:'Y-m-d H:i:s' }}', '{{ alert.threat_type }}', '{% if alert.video_clip %}{{ alert.video_clip.url }}{% endif %}')" style="cursor: pointer;"{% endif %}>
                             {% if alert.snapshot %}
                                 <div class="alert-snapshot-thumb" title="Click to inspect snapshot evidence">
                                     <img src="{{ alert.snapshot.url }}" alt="Alert Evidence">
@@ -243,6 +243,8 @@
                                         <i class="fa-solid fa-smog" style="color: #64748b;"></i>
                                     {% elif 'WEAPON' in alert.threat_type %}
                                         <i class="fa-solid fa-gun" style="color: var(--accent-red);"></i>
+                                    {% elif 'LOITER' in alert.threat_type %}
+                                        <i class="fa-solid fa-clock-rotate-left" style="color: #d97706;"></i>
                                     {% else %}
                                         <i class="fa-solid fa-triangle-exclamation" style="color: var(--accent-red);"></i>
                                     {% endif %}
@@ -256,6 +258,8 @@
                                         Smoke Hazard Detected
                                     {% elif 'WEAPON' in alert.threat_type %}
                                         Weapon Detected
+                                    {% elif 'LOITER' in alert.threat_type %}
+                                        Suspicious Loitering Detected
                                     {% elif 'INTRUSION' in alert.threat_type %}
                                         Intrusion Detected
                                     {% else %}
@@ -332,11 +336,11 @@
             <div class="panel-header">
                 <h3><i class="fa-solid fa-chart-line" style="color: var(--primary-blue);"></i> Threat Analytics</h3>
                 <!-- Time Range Tabs: 1h, 24h, 7d, 30d -->
-                <div class="subtle-segmented-control">
-                    <button type="button" class="seg-btn active" onclick="setAnalyticsRange('1h')">1h</button>
-                    <button type="button" class="seg-btn" onclick="setAnalyticsRange('24h')">24h</button>
-                    <button type="button" class="seg-btn" onclick="setAnalyticsRange('7d')">7d</button>
-                    <button type="button" class="seg-btn" onclick="setAnalyticsRange('30d')">30d</button>
+                <div class="subtle-segmented-control" id="analytics-range-control">
+                    <button type="button" class="seg-btn" onclick="setAnalyticsRange('1h', this)">1h</button>
+                    <button type="button" class="seg-btn" onclick="setAnalyticsRange('24h', this)">24h</button>
+                    <button type="button" class="seg-btn active" onclick="setAnalyticsRange('7d', this)">7d</button>
+                    <button type="button" class="seg-btn" onclick="setAnalyticsRange('30d', this)">30d</button>
                 </div>
             </div>
             
@@ -354,7 +358,7 @@
                 <canvas id="eventBreakdownChart" style="max-height: 160px; max-width: 160px;"></canvas>
                 <!-- Center Total Text -->
                 <div class="donut-center-label">
-                    <span id="donut-total-count" style="font-size: 1.25rem; font-weight: 800; color: var(--text-heading); display: block;">32</span>
+                    <span id="donut-total-count" style="font-size: 1.25rem; font-weight: 800; color: var(--text-heading); display: block;">0</span>
                     <span style="font-size: 0.68rem; color: var(--text-muted); font-weight: 600;">Total Events</span>
                 </div>
             </div>
@@ -372,7 +376,7 @@
             <div class="incident-logs-list">
                 {% if recent_incidents %}
                     {% for inc in recent_incidents %}
-                    <div class="incident-row" {% if inc.snapshot %}onclick="openEvidenceLightbox('{{ inc.snapshot.url }}', '{{ inc.threat_type }} - {{ inc.camera.name|default:inc.source|escapejs }}', '{{ inc.timestamp|date:'Y-m-d H:i:s' }}', '{{ inc.threat_type }}')" title="Click to view evidence snapshot"{% else %}onclick="window.location.href='{% url 'logs_dashboard' %}'"{% endif %} style="cursor: pointer;">
+                    <div class="incident-row" {% if inc.snapshot or inc.video_clip %}onclick="openEvidenceLightbox('{{ inc.snapshot.url|default:'' }}', '{{ inc.threat_type }} - {{ inc.camera.name|default:inc.source|escapejs }}', '{{ inc.timestamp|date:'Y-m-d H:i:s' }}', '{{ inc.threat_type }}', '{% if inc.video_clip %}{{ inc.video_clip.url }}{% endif %}')" title="Click to view evidence snapshot & video"{% else %}onclick="window.location.href='{% url 'logs_dashboard' %}'"{% endif %} style="cursor: pointer;">
                         {% if inc.snapshot %}
                             <div class="incident-snapshot-thumb" title="Click to inspect snapshot evidence">
                                 <img src="{{ inc.snapshot.url }}" alt="Snapshot">
@@ -385,6 +389,8 @@
                                     <i class="fa-solid fa-smog" style="color: #64748b;"></i>
                                 {% elif 'WEAPON' in inc.threat_type %}
                                     <i class="fa-solid fa-gun" style="color: var(--accent-red);"></i>
+                                {% elif 'LOITER' in inc.threat_type %}
+                                    <i class="fa-solid fa-clock-rotate-left" style="color: #d97706;"></i>
                                 {% elif 'INTRUSION' in inc.threat_type %}
                                     <i class="fa-solid fa-triangle-exclamation" style="color: var(--accent-red);"></i>
                                 {% else %}
@@ -398,6 +404,8 @@
                                     Fire hazard detected in {{ inc.camera.name|default:inc.source }}
                                 {% elif 'SMOKE' in inc.threat_type %}
                                     Smoke hazard detected in {{ inc.camera.name|default:inc.source }}
+                                {% elif 'LOITER' in inc.threat_type %}
+                                    Suspicious loitering in {{ inc.camera.name|default:inc.source }}
                                 {% elif 'INTRUSION' in inc.threat_type %}
                                     Intrusion detected in {{ inc.camera.name|default:inc.source }}
                                 {% elif 'WEAPON' in inc.threat_type %}
@@ -1220,19 +1228,53 @@
             const weapons = data.total_weapons || 0;
             const intruders = data.total_intruders || 0;
             const fireSmoke = data.total_fire_smoke || 0;
-            const totalThreats = weapons + intruders + fireSmoke;
+            const loitering = data.total_loitering || 0;
+            const totalThreats = weapons + intruders + fireSmoke + loitering;
             if (threatsEl) threatsEl.innerText = totalThreats;
+
+            const threatBadge = document.getElementById('threat-trend-badge');
+            if (threatBadge) {
+                if (totalThreats > 0) {
+                    threatBadge.className = 'stat-trend-badge red-badge';
+                    threatBadge.innerHTML = `<i class="fa-solid fa-bell"></i> Active`;
+                } else {
+                    threatBadge.className = 'stat-trend-badge green-badge';
+                    threatBadge.innerHTML = `<i class="fa-solid fa-check"></i> Clear`;
+                }
+            }
 
             if (data.cameras) {
                 cameraListState = data.cameras;
+                const totalCams = data.cameras.length;
                 const onlineCount = data.cameras.filter(c => c.status.includes('ONLINE') || c.status.includes('MONITORING') || c.status.includes('ALERT')).length;
                 if (camsOnlineEl) camsOnlineEl.innerText = onlineCount;
+
+                const camsBadge = document.getElementById('cams-trend-badge');
+                if (camsBadge) camsBadge.innerHTML = `<i class="fa-solid fa-video"></i> ${onlineCount}/${totalCams}`;
+
+                const healthEl = document.getElementById('stat-health');
+                const healthBadge = document.getElementById('health-trend-badge');
+                const healthPct = totalCams > 0 ? Math.round((onlineCount / totalCams) * 100) : 0;
+                if (healthEl) healthEl.innerText = `${healthPct}%`;
+                if (healthBadge) {
+                    if (healthPct >= 80) {
+                        healthBadge.className = 'stat-trend-badge green-badge';
+                        healthBadge.innerHTML = `<i class="fa-solid fa-check"></i> Optimal`;
+                    } else if (healthPct > 0) {
+                        healthBadge.className = 'stat-trend-badge red-badge';
+                        healthBadge.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> Degraded`;
+                    } else {
+                        healthBadge.className = 'stat-trend-badge red-badge';
+                        healthBadge.innerHTML = `<i class="fa-solid fa-power-off"></i> Offline`;
+                    }
+                }
 
                 // Update individual camera badges
                 data.cameras.forEach(c => {
                     const badge = document.getElementById(`badge-cam-${c.camera_id || c.id}`);
                     const tile = document.getElementById(`tile-cam-${c.camera_id || c.id}`);
-                    const isThreat = (c.weapon_count > 0) || (c.intruder_count > 0) || (c.fire_smoke_count > 0);
+                    const isLoiter = (c.loitering_count || 0) > 0;
+                    const isThreat = (c.weapon_count > 0) || (c.intruder_count > 0) || (c.fire_smoke_count > 0) || isLoiter;
 
                     if (tile) {
                         if (isThreat) {
@@ -1251,6 +1293,9 @@
                             } else if (c.weapon_count > 0) {
                                 badge.innerHTML = `<i class="fa-solid fa-gun"></i> Weapon Alert`;
                                 playThreatAlarm('weapon');
+                            } else if (isLoiter) {
+                                badge.innerHTML = `<i class="fa-solid fa-clock-rotate-left"></i> Loitering`;
+                                playThreatAlarm('breach');
                             } else {
                                 badge.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> Threat Active`;
                                 playThreatAlarm('breach');
@@ -1270,38 +1315,40 @@
         }
     }
 
-    // --- Chart.js Initializations for Bottom Threat Analytics & Event Breakdown ---
+    // --- Live Chart.js Initializations Powered by /api/analytics ---
+    let currentAnalyticsRange = '7d';
+
     function initBottomCharts() {
         Chart.defaults.color = '#64748b';
         Chart.defaults.font.family = "'Plus Jakarta Sans', sans-serif";
 
-        // 1. Dual Line Threat Analytics Chart
+        // 1. Live Threat Analytics Line Chart (All Events vs Critical)
         const lineCtx = document.getElementById('threatAnalyticsChart');
         if (lineCtx) {
             threatChartInstance = new Chart(lineCtx, {
                 type: 'line',
                 data: {
-                    labels: ['9:00 AM', '9:15 AM', '9:30 AM', '9:45 AM', '10:00 AM'],
+                    labels: [],
                     datasets: [
                         {
-                            label: 'Threats',
-                            data: [3, 2, 4, 3, 5],
+                            label: 'Critical',
+                            data: [],
                             borderColor: '#ef4444',
                             backgroundColor: 'rgba(239, 68, 68, 0.08)',
                             borderWidth: 2.5,
                             pointBackgroundColor: '#ef4444',
-                            pointRadius: 4,
+                            pointRadius: 3.5,
                             tension: 0.35,
-                            fill: false
+                            fill: true
                         },
                         {
-                            label: 'Detections',
-                            data: [6, 7, 7, 10, 9],
+                            label: 'All Incidents',
+                            data: [],
                             borderColor: '#1d6ff2',
-                            backgroundColor: 'rgba(29, 111, 242, 0.08)',
+                            backgroundColor: 'rgba(29, 111, 242, 0.06)',
                             borderWidth: 2.5,
                             pointBackgroundColor: '#1d6ff2',
-                            pointRadius: 4,
+                            pointRadius: 3.5,
                             tension: 0.35,
                             fill: false
                         }
@@ -1339,23 +1386,23 @@
                         y: {
                             beginAtZero: true,
                             grid: { color: '#f1f5f9' },
-                            ticks: { font: { size: 10 }, stepSize: 5 }
+                            ticks: { font: { size: 10 }, precision: 0 }
                         }
                     }
                 }
             });
         }
 
-        // 2. Event Breakdown Donut Chart
+        // 2. Live Event Breakdown Donut Chart
         const donutCtx = document.getElementById('eventBreakdownChart');
         if (donutCtx) {
             eventBreakdownInstance = new Chart(donutCtx, {
                 type: 'doughnut',
                 data: {
-                    labels: ['People', 'Intrusion', 'Other'],
+                    labels: ['No Events'],
                     datasets: [{
-                        data: [56, 31, 13],
-                        backgroundColor: ['#1d6ff2', '#f59e0b', '#8b5cf6'],
+                        data: [1],
+                        backgroundColor: ['#e2e8f0'],
                         borderWidth: 2,
                         borderColor: '#ffffff'
                     }]
@@ -1374,7 +1421,7 @@
                             borderWidth: 1,
                             callbacks: {
                                 label: function(context) {
-                                    return ` ${context.label}: ${context.raw}%`;
+                                    return ` ${context.label}: ${context.raw}`;
                                 }
                             }
                         }
@@ -1382,32 +1429,53 @@
                 }
             });
         }
+
+        fetchDashboardAnalytics(currentAnalyticsRange);
     }
 
-    function setAnalyticsRange(range) {
-        document.querySelectorAll('.subtle-segmented-control .seg-btn').forEach(b => b.classList.remove('active'));
-        if (event && event.target) event.target.classList.add('active');
+    async function fetchDashboardAnalytics(range = '7d') {
+        try {
+            const res = await fetch(`/api/analytics?range=${encodeURIComponent(range)}`);
+            if (!res.ok) return;
+            const data = await res.json();
 
-        if (threatChartInstance) {
-            if (range === '1h') {
-                threatChartInstance.data.labels = ['9:00 AM', '9:15 AM', '9:30 AM', '9:45 AM', '10:00 AM'];
-                threatChartInstance.data.datasets[0].data = [3, 2, 4, 3, 5];
-                threatChartInstance.data.datasets[1].data = [6, 7, 7, 10, 9];
-            } else if (range === '24h') {
-                threatChartInstance.data.labels = ['00:00', '04:00', '08:00', '12:00', '16:00', '20:00'];
-                threatChartInstance.data.datasets[0].data = [1, 0, 8, 4, 12, 6];
-                threatChartInstance.data.datasets[1].data = [4, 2, 19, 15, 28, 14];
-            } else if (range === '7d') {
-                threatChartInstance.data.labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-                threatChartInstance.data.datasets[0].data = [12, 19, 8, 15, 22, 10, 14];
-                threatChartInstance.data.datasets[1].data = [45, 52, 38, 60, 72, 40, 48];
-            } else {
-                threatChartInstance.data.labels = ['Week 1', 'Week 2', 'Week 3', 'Week 4'];
-                threatChartInstance.data.datasets[0].data = [35, 48, 40, 55];
-                threatChartInstance.data.datasets[1].data = [180, 210, 195, 230];
+            if (threatChartInstance && data.trend) {
+                threatChartInstance.data.labels = data.trend.labels;
+                threatChartInstance.data.datasets[0].data = data.trend.critical || [];
+                threatChartInstance.data.datasets[1].data = data.trend.data || [];
+                threatChartInstance.update();
             }
-            threatChartInstance.update();
+
+            if (eventBreakdownInstance && data.breakdown) {
+                const counts = data.breakdown.data || [];
+                const total = counts.reduce((a, b) => a + b, 0);
+                const donutTotalEl = document.getElementById('donut-total-count');
+                if (donutTotalEl) donutTotalEl.innerText = data.total !== undefined ? data.total : total;
+
+                if (total > 0) {
+                    eventBreakdownInstance.data.labels = data.breakdown.labels;
+                    eventBreakdownInstance.data.datasets[0].data = counts;
+                    eventBreakdownInstance.data.datasets[0].backgroundColor = ['#f59e0b', '#dc2626', '#ea580c', '#8b5cf6', '#1d6ff2'];
+                } else {
+                    eventBreakdownInstance.data.labels = ['All Clear'];
+                    eventBreakdownInstance.data.datasets[0].data = [1];
+                    eventBreakdownInstance.data.datasets[0].backgroundColor = ['#e2e8f0'];
+                }
+                eventBreakdownInstance.update();
+            }
+        } catch (e) {
+            console.error("fetchDashboardAnalytics error:", e);
         }
+    }
+
+    function setAnalyticsRange(range, btnEl) {
+        currentAnalyticsRange = range;
+        const container = document.getElementById('analytics-range-control');
+        if (container) {
+            container.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+        }
+        if (btnEl) btnEl.classList.add('active');
+        fetchDashboardAnalytics(range);
     }
 
     window.refreshCameraDashboard = function() {
@@ -1415,6 +1483,7 @@
     };
 
     setInterval(fetchStats, 1000);
+    setInterval(() => fetchDashboardAnalytics(currentAnalyticsRange), 15000);
     fetchStats();
     initBottomCharts();
     initFocusZoneCanvas();
